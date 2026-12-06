@@ -1213,7 +1213,9 @@ public partial class VideoOcrViewModel : ObservableObject
         var result = new List<(string Text, string Tag)>();
         foreach (var region in regions)
         {
-            var text = VideoOcrLineBuilder.CleanOcrResult(region.Text);
+            var text = regions.Count == 1
+                ? line.Text
+                : VideoOcrLineBuilder.CleanOcrResult(region.Text);
             if (string.IsNullOrWhiteSpace(text))
             {
                 continue;
