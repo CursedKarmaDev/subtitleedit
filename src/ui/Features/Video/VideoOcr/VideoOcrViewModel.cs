@@ -79,6 +79,7 @@ public partial class VideoOcrViewModel : ObservableObject
     [ObservableProperty] private int _maxGapMs;
     [ObservableProperty] private int _minDurationMs;
     [ObservableProperty] private bool _addAssaPositionTag;
+    [ObservableProperty] private bool _preserveOcrTextPositions = true;
 
     // Parts of the video to scan, e.g. "16:00-32:00; 36:00-41:00" - empty is the whole
     // video (#16334). Not saved: ranges belong to one video.
@@ -918,7 +919,7 @@ public partial class VideoOcrViewModel : ObservableObject
             }
 
             var positionTag = string.Empty;
-            if (AddAssaPositionTag)
+            if (AddAssaPositionTag && !PreserveOcrTextPositions)
             {
                 var relativeX = (SelectionX + SelectionWidth / 2.0) / VideoWidth;
                 var relativeY = (SelectionY + SelectionHeight / 2.0) / VideoHeight;
@@ -934,7 +935,7 @@ public partial class VideoOcrViewModel : ObservableObject
                     Number = number++,
                     StartTime = TimeSpan.FromMilliseconds(line.StartMs),
                     EndTime = TimeSpan.FromMilliseconds(line.EndMs),
-                    Text = positionTag + line.Text,
+                    Text = GetPositionTag(line, rangeScans.SelectMany(scan => scan.Groups).ToList(), positionTag) + line.Text,
                 };
                 item.PropertyChanged += LineItemPropertyChanged;
                 Lines.Add(item);
@@ -1171,6 +1172,45 @@ public partial class VideoOcrViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Associate a merged line with a representative PaddleOCR detection from its source frames.
+    /// The frame was cropped and may have been resized; map its text center back to
+    /// the original video coordinates before writing an ASS explicit position tag.
+    /// A fixed -15 px vertical adjustment keeps the translated text above its source.
+    /// </summary>
+    private string GetPositionTag(VideoOcrLineBuilder.OcrLine line,
+        IReadOnlyList<VideoOcrFrameGroup> groups, string fallbackTag)
+    {
+        if (!PreserveOcrTextPositions || VideoWidth <= 0 || VideoHeight <= 0)
+        {
+            return fallbackTag;
+        }
+
+        var candidate = groups
+            .Where(group => group.OcrCenterX.HasValue && group.OcrCenterY.HasValue &&
+                            group.GetStartMs(FramesPerSecond) <= line.EndMs &&
+                            group.GetEndMs(FramesPerSecond) >= line.StartMs)
+            .OrderByDescending(group => VideoOcrLineBuilder.GetTextSimilarityPercent(group.Text, line.Text))
+            .ThenBy(group => Math.Abs(group.GetStartMs(FramesPerSecond) - line.StartMs))
+            .FirstOrDefault();
+
+        if (candidate == null)
+        {
+            return fallbackTag;
+        }
+
+        var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
+        var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
+            ? (double)SelectionWidth / maxImageWidth
+            : 1.0;
+        var x = (int)Math.Round(Math.Clamp(
+            SelectionX + candidate.OcrCenterX!.Value * scale, 0, VideoWidth));
+        var y = (int)Math.Round(Math.Clamp(
+            SelectionY + candidate.OcrCenterY!.Value * scale - 15, 0, VideoHeight));
+
+        return $"{{\\pos({x},{y})}}";
+    }
+
     private async Task RunOcr(List<VideoOcrFrameGroup> groups, CancellationToken cancellationToken)
     {
         var ocrGroups = groups.Where(p => !p.IsBlank && !string.IsNullOrEmpty(p.RepresentativeFileName)).ToList();
@@ -1244,6 +1284,19 @@ public partial class VideoOcrViewModel : ObservableObject
                 {
                     group.Text = VideoOcrLineBuilder.CleanOcrResult(p.Text);
                     group.Confidence = p.Confidence;
+                    // PaddleOCR reports polygon coordinates inside the cropped/downscaled frame.
+                    // Filter the same low-confidence entries excluded from its displayed text.
+                    var boxes = p.Regions?
+                        .Where(region => !string.IsNullOrWhiteSpace(region.Text) &&
+                                         region.Confidence * 100 >= 75 &&
+                                         region.BoundingBox.Width > 0 &&
+                                         region.BoundingBox.Height > 0)
+                        .ToList();
+                    if (boxes is { Count: > 0 })
+                    {
+                        group.OcrCenterX = boxes.Average(region => region.BoundingBox.Center.X);
+                        group.OcrCenterY = boxes.Average(region => region.BoundingBox.Center.Y);
+                    }
                     reportProgress();
                     addPreviewLine(group);
                 }
