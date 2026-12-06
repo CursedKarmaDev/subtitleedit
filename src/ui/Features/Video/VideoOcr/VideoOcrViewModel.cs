@@ -919,7 +919,7 @@ public partial class VideoOcrViewModel : ObservableObject
             }
 
             var positionTag = string.Empty;
-            if (AddAssaPositionTag && !PreserveOcrTextPositions)
+            if (AddAssaPositionTag && !(PreserveOcrTextPositions && IsPaddleEngine))
             {
                 var relativeX = (SelectionX + SelectionWidth / 2.0) / VideoWidth;
                 var relativeY = (SelectionY + SelectionHeight / 2.0) / VideoHeight;
@@ -1181,7 +1181,7 @@ public partial class VideoOcrViewModel : ObservableObject
     private string GetPositionTag(VideoOcrLineBuilder.OcrLine line,
         IReadOnlyList<VideoOcrFrameGroup> groups, string fallbackTag)
     {
-        if (!PreserveOcrTextPositions || VideoWidth <= 0 || VideoHeight <= 0)
+        if (!PreserveOcrTextPositions || !IsPaddleEngine || VideoWidth <= 0 || VideoHeight <= 0)
         {
             return fallbackTag;
         }
@@ -1680,6 +1680,7 @@ public partial class VideoOcrViewModel : ObservableObject
         MaxGapMs = Math.Clamp(settings.MaxGapMs, 0, 10_000);
         MinDurationMs = Math.Clamp(settings.MinDurationMs, 0, 10_000);
         AddAssaPositionTag = settings.AddAssaPositionTag;
+        PreserveOcrTextPositions = settings.PreserveOcrTextPositions;
         DoFixOcrErrors = settings.FixOcrErrors;
         LoadDictionaries(settings.DictionaryFileName);
     }
@@ -1807,6 +1808,7 @@ public partial class VideoOcrViewModel : ObservableObject
         settings.MaxGapMs = MaxGapMs;
         settings.MinDurationMs = MinDurationMs;
         settings.AddAssaPositionTag = AddAssaPositionTag;
+        settings.PreserveOcrTextPositions = PreserveOcrTextPositions;
         settings.FixOcrErrors = DoFixOcrErrors;
         settings.DictionaryFileName = SelectedDictionary?.DictionaryFileName ?? string.Empty;
 
