@@ -52,28 +52,8 @@ public class VideoOcrWindow : Window
             .WithBindEnabled(nameof(vm.IsOkEnabled));
         var buttonRemoveBurnedIn = UiUtil.MakeButton(Se.Language.Video.RemoveBurnedIn.RemoveBurnedInDotDotDot, vm.RemoveBurnedInCommand)
             .WithBindEnabled(nameof(vm.IsOkEnabled));
-        var buttonExportAss = new Button { Content = "Export .ass" };
-        buttonExportAss.Bind(Button.IsEnabledProperty,
-            new Binding(nameof(vm.IsOkEnabled)) { Source = vm });
-        buttonExportAss.Click += async (_, _) => await VideoOcrMediaExport.ExportAssAsync(this, vm);
-
-        var buttonRemuxMkv = new Button { Content = "MP4 → MKV" };
-        buttonRemuxMkv.Bind(Button.IsEnabledProperty,
-            new Binding(nameof(vm.IsRunning)) { Source = vm, Converter = InverseBooleanConverter.Instance });
-        buttonRemuxMkv.Click += async (_, _) => await VideoOcrMediaExport.CreateMkvAsync(this, vm, false);
-
-        var buttonMkvWithAss = new Button { Content = "MKV + OCR ASS" };
-        buttonMkvWithAss.Bind(Button.IsEnabledProperty,
-            new Binding(nameof(vm.IsOkEnabled)) { Source = vm });
-        buttonMkvWithAss.Click += async (_, _) => await VideoOcrMediaExport.CreateMkvAsync(this, vm, true);
-
-        var buttonImportAss = new Button { Content = "MKV + ASS file" };
-        buttonImportAss.Bind(Button.IsEnabledProperty,
-            new Binding(nameof(vm.IsRunning)) { Source = vm, Converter = InverseBooleanConverter.Instance });
-        buttonImportAss.Click += async (_, _) => await VideoOcrMediaExport.AttachExistingAssAsync(this, vm);
-
         var buttonPanel = EditorChrome.MakeButtonBar(MakeStatusText(vm), UiUtil.MakeButtonCancel(vm.CancelCommand),
-            buttonExportAss, buttonRemuxMkv, buttonMkvWithAss, buttonImportAss, buttonRemoveBurnedIn, buttonOk, buttonStart);
+            buttonRemoveBurnedIn, buttonOk, buttonStart);
 
         // Preview on the left, the settings column on the right (it scrolls on its own), the
         // result lines under both; the lines give up height first on a short screen.
