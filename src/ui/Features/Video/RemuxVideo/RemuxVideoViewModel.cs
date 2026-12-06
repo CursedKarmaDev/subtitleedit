@@ -87,7 +87,7 @@ public partial class RemuxVideoViewModel : ObservableObject
     [ObservableProperty] private string _styleFont = "Arial";
     [ObservableProperty] private int _styleFontSize = 42;
     [ObservableProperty] private int _styleOutline = 3;
-    [ObservableProperty] private int _styleVerticalOffset = -15;
+    [ObservableProperty] private int _styleVerticalOffset = 0;
     [ObservableProperty] private double _stylePreviewPositionSeconds = 120;
     [ObservableProperty] private double _stylePreviewDurationSeconds = 1;
     [ObservableProperty] private string _stylePreviewPositionText = "0:02:00";
