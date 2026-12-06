@@ -380,7 +380,7 @@ public class RemuxVideoWindow : Window
         var fontBox = UiUtil.MakeTextBox(double.NaN, vm, nameof(vm.StyleFont));
         var fontSizeBox = UiUtil.MakeNumericUpDownInt(8, 200, 42, 100, vm, nameof(vm.StyleFontSize));
         var outlineBox = UiUtil.MakeNumericUpDownInt(0, 12, 3, 100, vm, nameof(vm.StyleOutline));
-        var offsetBox = UiUtil.MakeNumericUpDownInt(-1000, 1000, -15, 100, vm, nameof(vm.StyleVerticalOffset));
+        var offsetBox = UiUtil.MakeNumericUpDownInt(-1000, 1000, 0, 100, vm, nameof(vm.StyleVerticalOffset));
         var boldSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleBold), "Bold");
         var italicSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleItalic), "Italic");
         var stylePanel = new StackPanel { Spacing = 8 };
