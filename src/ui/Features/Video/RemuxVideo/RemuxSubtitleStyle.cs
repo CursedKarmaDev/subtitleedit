@@ -77,7 +77,8 @@ internal static class RemuxSubtitleStyle
         }
 
         var ass = new AdvancedSubStationAlpha();
-        if (!subtitle.Header.Contains("[V4+ Styles]", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(subtitle.Header) ||
+            !subtitle.Header.Contains("[V4+ Styles]", StringComparison.Ordinal))
         {
             var defaultStyle = new SsaStyle { FontName = fontName, FontSize = fontSize, Bold = bold, Italic = italic, OutlineWidth = outline, ShadowWidth = 0 };
             subtitle.Header = string.Format(CultureInfo.InvariantCulture,
