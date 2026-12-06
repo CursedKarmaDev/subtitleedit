@@ -38,8 +38,14 @@ public static class VideoOcrFrameGrouper
     {
         var groups = new List<VideoOcrFrameGroup>();
         byte[]? lastThumbnail = null;
+        byte[]? groupThumbnail = null;
         VideoOcrFrameGroup? current = null;
         var currentFileList = new List<string>();
+
+        bool IsSimilar(byte[] reference, byte[] candidate) =>
+            (brightnessMinimum > 0
+                ? GetMaskSimilarityPercent(reference, candidate)
+                : GetSimilarityPercent(reference, candidate)) >= imageSimilarityPercent;
 
         for (var index = 0; index < frameFileNames.Count; index++)
         {
@@ -62,16 +68,21 @@ public static class VideoOcrFrameGrouper
 
             var isBlank = brightnessMinimum > 0 && IsBlank(thumbnail);
 
-            var isSameAsLast = current != null &&
-                               lastThumbnail != null &&
-                               lastThumbnail.Length == thumbnail.Length &&
-                               current.IsBlank == isBlank &&
-                               (current.IsBlank ||
-                                (brightnessMinimum > 0
-                                    ? GetMaskSimilarityPercent(lastThumbnail, thumbnail)
-                                    : GetSimilarityPercent(lastThumbnail, thumbnail)) >= imageSimilarityPercent);
+            // Similarity is not transitive: a run of small changes can otherwise join
+            // completely different subtitles into one group, especially at higher fps.
+            // Keep the first readable frame as a stable reference as well as checking
+            // the preceding frame; either comparison falling below the threshold splits it.
+            var isSameGroup = current != null &&
+                              lastThumbnail != null &&
+                              groupThumbnail != null &&
+                              lastThumbnail.Length == thumbnail.Length &&
+                              groupThumbnail.Length == thumbnail.Length &&
+                              current.IsBlank == isBlank &&
+                              (current.IsBlank ||
+                               (IsSimilar(lastThumbnail, thumbnail) &&
+                                IsSimilar(groupThumbnail, thumbnail)));
 
-            if (isSameAsLast)
+            if (isSameGroup)
             {
                 current!.EndFrame = index;
                 currentFileList.Add(frameFileNames[index]);
@@ -86,6 +97,7 @@ public static class VideoOcrFrameGrouper
                     IsBlank = isBlank,
                 };
                 currentFileList = new List<string> { frameFileNames[index] };
+                groupThumbnail = thumbnail;
             }
 
             lastThumbnail = thumbnail;
@@ -124,8 +136,8 @@ public static class VideoOcrFrameGrouper
 
     /// <summary>
     /// Overlap (Jaccard) similarity of two bright-pixel masks in percent. Unlike a plain
-    /// pixel difference this is relative to the amount of bright pixels, so a subtitle text
-    /// change registers as a big change even when a bright background dominates the area.
+    /// pixel difference this excludes shared dark pixels from the denominator. Bright
+    /// background pixels still count, so text-region crops are needed when they dominate.
     /// </summary>
     internal static int GetMaskSimilarityPercent(byte[] a, byte[] b)
     {

@@ -36,6 +36,12 @@ public class VideoOcrFrameGroup
     public System.Collections.Generic.IReadOnlyList<Nikse.SubtitleEdit.UiLogic.Ocr.Paddle.PaddleOcrTextRegion>? OcrRegions { get; set; }
 
     /// <summary>
+    /// A change inside a recognized text box starts this group. A similar but different
+    /// OCR result must not be voted away across that visual boundary.
+    /// </summary>
+    public bool StartsNewTextRegion { get; set; }
+
+    /// <summary>
     /// File name of another sampled frame belonging to this group, by its 0-based frame
     /// index (the extraction writes "img000000.jpg" ... into one folder).
     /// </summary>

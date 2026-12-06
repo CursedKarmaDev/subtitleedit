@@ -76,6 +76,7 @@ public static class VideoOcrLineBuilder
 
             if (current != null &&
                 startMs - current.EndMs <= maxGapMs &&
+                (!group.StartsNewTextRegion || Normalize(current.GetMajorityText()) == Normalize(text)) &&
                 GetTextSimilarityPercent(current.GetMajorityText(), text) >= textSimilarityPercent)
             {
                 current.EndMs = endMs;
@@ -85,6 +86,7 @@ public static class VideoOcrLineBuilder
                      current.EndMs - current.StartMs < minDurationMs &&
                      previous != null &&
                      startMs - previous.EndMs <= maxGapMs &&
+                     (!group.StartsNewTextRegion || Normalize(previous.GetMajorityText()) == Normalize(text)) &&
                      GetTextSimilarityPercent(previous.GetMajorityText(), text) >= textSimilarityPercent)
             {
                 // A single junk observation (scene text flashing over the subtitle, e.g. a
