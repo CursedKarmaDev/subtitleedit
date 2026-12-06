@@ -155,11 +155,10 @@ internal static class VideoOcrPositionedLineBuilder
             {
                 line.RegionTrackId = track.Id;
                 // These are already private, single-region copies. Keep every supporting
-                // observation, including short position changes inside a valid text run.
-                line.RegionGroups = regionGroups
-                    .Where(observation => observation.GetStartMs(fps) >= line.StartMs &&
-                                          observation.GetEndMs(fps) <= line.EndMs)
-                    .ToList();
+                // observation, including short position changes and voted OCR variants.
+                // A bridged blip can lie inside the time span without belonging to this
+                // text run; borrowing its geometry would move the dialogue to that blip.
+                line.RegionGroups = line.ContributingGroups;
                 result.Add(line);
             }
         }
