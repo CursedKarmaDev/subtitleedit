@@ -295,7 +295,51 @@ public class RemuxVideoWindow : Window
             "Export selected audio as separate .mka");
         separateAudioSwitch.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
 
+        var styleEnabled = EditorChrome.MakeSwitch(nameof(vm.ApplySubtitleStyle), "Customize embedded ASS subtitles");
+        styleEnabled.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+
+        var fontBox = UiUtil.MakeTextBox(double.NaN, vm, nameof(vm.StyleFont));
+        var fontSizeBox = UiUtil.MakeNumericUpDownInt(8, 200, 42, 100, vm, nameof(vm.StyleFontSize));
+        var outlineBox = UiUtil.MakeNumericUpDownInt(0, 12, 3, 100, vm, nameof(vm.StyleOutline));
+        var offsetBox = UiUtil.MakeNumericUpDownInt(-1000, 1000, -15, 100, vm, nameof(vm.StyleVerticalOffset));
+        var secondsBox = UiUtil.MakeNumericUpDownInt(0, 100000, 120, 100, vm, nameof(vm.StylePreviewSeconds));
+
+        var boldSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleBold), "Bold");
+        var italicSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleItalic), "Italic");
+        var previewImage = new Image
+        {
+            Height = 190,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        previewImage.Bind(Image.SourceProperty, new Binding(nameof(vm.StylePreviewImage)));
+        var previewHint = EditorChrome.MakeBoundHint(nameof(vm.StylePreviewMessage));
+        previewHint.TextWrapping = TextWrapping.Wrap;
+        var previewButton = UiUtil.MakeButton("Preview video frame", vm.RefreshSubtitleStylePreviewCommand);
+        previewButton.Bind(Button.IsEnabledProperty, NotRemuxing(vm));
+
+        var stylePanel = new StackPanel { Spacing = 8 };
+        stylePanel.Children.Add(Row("Font", fontBox));
+        stylePanel.Children.Add(Row("Size", fontSizeBox));
+        stylePanel.Children.Add(Row("Outline", outlineBox));
+        stylePanel.Children.Add(Row("Height / Y (px)", offsetBox));
+        stylePanel.Children.Add(EditorChrome.MakeSwitchRow(boldSwitch, "Bold"));
+        stylePanel.Children.Add(EditorChrome.MakeSwitchRow(italicSwitch, "Italic"));
+        stylePanel.Children.Add(Row("Frame time (s)", secondsBox));
+        stylePanel.Children.Add(previewButton);
+        stylePanel.Children.Add(previewImage);
+        stylePanel.Children.Add(previewHint);
+        stylePanel.Children.Add(new TextBlock
+        {
+            Text = "Styles affect the selected ASS/SRT track in MKV only. Video and audio remain unmodified.",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.65,
+        });
+        stylePanel.Bind(Visual.IsVisibleProperty, new Binding(nameof(vm.ApplySubtitleStyle)));
+
         var outputRows = new StackPanel { Spacing = 8 };
+        outputRows.Children.Add(EditorChrome.MakeSwitchRow(styleEnabled, "Customize embedded ASS subtitles"));
+        outputRows.Children.Add(stylePanel);
         outputRows.Children.Add(Row(Caption(l.RemuxVideoOutputFormat), comboBoxFormat));
         outputRows.Children.Add(EditorChrome.MakeSwitchRow(includeAudioSwitch, "Include selected audio in video"));
         outputRows.Children.Add(EditorChrome.MakeSwitchRow(separateAudioSwitch, "Export selected audio as separate .mka"));
