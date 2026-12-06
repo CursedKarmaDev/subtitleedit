@@ -78,6 +78,8 @@ public partial class RemuxVideoViewModel : ObservableObject
     [ObservableProperty] private bool _isSubtitleMoveDownEnabled;
     [ObservableProperty] private bool _promptForFfmpegParameters;
     [ObservableProperty] private bool _mixAudio;
+    [ObservableProperty] private bool _includeAudioInVideo = true;
+    [ObservableProperty] private bool _exportAudioSeparately;
     [ObservableProperty] private bool _isMixAudioVisible;
     [ObservableProperty] private bool _isVolumeEnabled;
     [ObservableProperty] private bool _fastStart;
@@ -306,7 +308,7 @@ public partial class RemuxVideoViewModel : ObservableObject
                          File.Exists(VideoFileName) &&
                          AllowedVideoExtensions.Contains(Path.GetExtension(VideoFileName));
 
-        var audioValid = AudioFiles.Count > 0 &&
+        var audioValid = !IncludeAudioInVideo || AudioFiles.Count > 0 &&
                          AudioFiles.All(f => File.Exists(f.FileName) && AllowedAudioExtensions.Contains(Path.GetExtension(f.FileName)));
 
         var subValid = SubtitleFiles.All(f => File.Exists(f.FileName) && AllowedSubtitleExtensions.Contains(Path.GetExtension(f.FileName)));
@@ -1128,6 +1130,63 @@ public partial class RemuxVideoViewModel : ObservableObject
                string.Equals(currentVideoFileName, VideoFileName, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Save a selected audio stream in a separate .mka container without transcoding.
+    /// This does not change whether audio is included in the remuxed video.
+    /// </summary>
+    private async Task ExportSeparateAudioTrack(RemuxFileItem source, string videoOutput)
+    {
+        if (Window == null)
+        {
+            return;
+        }
+
+        var audioOutput = Path.Combine(Path.GetDirectoryName(videoOutput) ?? string.Empty,
+            Path.GetFileNameWithoutExtension(videoOutput) + "_audio.mka");
+        if (string.Equals(audioOutput, source.FileName, StringComparison.OrdinalIgnoreCase) ||
+            File.Exists(audioOutput))
+        {
+            throw new IOException("Separate audio output already exists or would overwrite an input: " + audioOutput);
+        }
+
+        var ffmpeg = FfmpegHelper.GetFfmpegLocation();
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("-hide_banner");
+        startInfo.ArgumentList.Add("-nostdin");
+        startInfo.ArgumentList.Add("-n");
+        startInfo.ArgumentList.Add("-i");
+        startInfo.ArgumentList.Add(source.FileName);
+        startInfo.ArgumentList.Add("-map");
+        startInfo.ArgumentList.Add("0:a:" + (source.SelectedTrack?.Index ?? 0).ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add("-vn");
+        startInfo.ArgumentList.Add("-c:a");
+        startInfo.ArgumentList.Add("copy");
+        startInfo.ArgumentList.Add(audioOutput);
+
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
+        {
+            throw new IOException("Could not start FFmpeg for separate audio export.");
+        }
+
+        var errorTask = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var error = await errorTask;
+        if (process.ExitCode != 0)
+        {
+            throw new IOException("Separate audio export failed: " +
+                error.Substring(Math.Max(0, error.Length - 1000)));
+        }
+    }
+
+    partial void OnIncludeAudioInVideoChanged(bool value) => UpdateCanRemux();
+
     [RelayCommand]
     private async Task Remux()
     {
@@ -1149,8 +1208,9 @@ public partial class RemuxVideoViewModel : ObservableObject
             return;
         }
 
-        var audioFiles = AudioFiles.ToList();
-        if (audioFiles.Count == 0)
+        var separateAudioSource = AudioFiles.FirstOrDefault();
+        var audioFiles = IncludeAudioInVideo ? AudioFiles.ToList() : new List<RemuxFileItem>();
+        if (IncludeAudioInVideo && audioFiles.Count == 0)
         {
             await MessageBox.Show(Window, Se.Language.General.Error, Se.Language.Video.RemuxVideoPleaseSelectBoth, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
@@ -1408,6 +1468,10 @@ public partial class RemuxVideoViewModel : ObservableObject
 
             if (exitCode == 0 && fileSuccess)
             {
+                if (ExportAudioSeparately && separateAudioSource != null)
+                {
+                    await ExportSeparateAudioTrack(separateAudioSource, fullOutput);
+                }
                 ProgressValue = 100;
                 ProgressText = $"{Se.Language.Video.RemuxVideoCompleted} ({totalElapsedStr})";
                 IsCompleted = true;
