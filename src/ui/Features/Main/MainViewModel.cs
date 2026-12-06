@@ -38145,8 +38145,8 @@ public partial class MainViewModel :
 
         // #15300: no file names in the title bar while recording/screenshotting.
         text = UiUtil.HideFileNames
-            ? Se.Language.Title + " " + Se.Version
-            : text + " - " + Se.Language.Title + " " + Se.Version;
+            ? Se.Language.Title + " " + Se.Version + " | " + Se.ForkVersion
+            : text + " - " + Se.Language.Title + " " + Se.Version + " | " + Se.ForkVersion;
         var isDirty = _changeSubtitleHash != mainHash;
         if (OperatingSystem.IsMacOS())
         {
