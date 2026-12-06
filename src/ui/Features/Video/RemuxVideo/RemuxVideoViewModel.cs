@@ -431,7 +431,7 @@ public partial class RemuxVideoViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Seek from the editable OCR-style timestamp field. Accept h:mm:ss or mm:ss;
+    /// Seek from the editable OCR-style timestamp field. Accept seconds, h:mm:ss or mm:ss;
     /// clamp to the actual video duration and synchronize slider and caption lookup.
     /// </summary>
     public bool TrySetPreviewPositionFromText(string? input)
@@ -441,26 +441,41 @@ public partial class RemuxVideoViewModel : ObservableObject
             return false;
         }
 
-        var formats = new[] { @"h\:mm\:ss", @"hh\:mm\:ss", @"m\:ss", @"mm\:ss" };
-        if (!TimeSpan.TryParseExact(input.Trim(), formats, CultureInfo.InvariantCulture,
-                out var requested) || requested.TotalSeconds < 0)
+        var parts = input.Trim().Split(':');
+        if (parts.Length > 3)
         {
             return false;
         }
 
-        StylePreviewPositionSeconds = Math.Clamp(requested.TotalSeconds, 0,
+        long requestedSeconds = 0;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!long.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out var part) ||
+                (i > 0 && part > 59) || requestedSeconds > (long.MaxValue - part) / 60)
+            {
+                return false;
+            }
+
+            requestedSeconds = requestedSeconds * 60 + part;
+        }
+
+        StylePreviewPositionSeconds = Math.Clamp((double)requestedSeconds, 0,
             Math.Max(0, StylePreviewDurationSeconds));
         // A valid value may be identical to the existing one, so normalize the text
         // explicitly even if OnStylePreviewPositionSecondsChanged does not fire.
-        StylePreviewPositionText = TimeSpan.FromSeconds(StylePreviewPositionSeconds)
-            .ToString(@"h\:mm\:ss");
+        StylePreviewPositionText = FormatPreviewPosition(StylePreviewPositionSeconds);
         return true;
+    }
+
+    private static string FormatPreviewPosition(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return FormattableString.Invariant($"{(long)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}");
     }
 
     partial void OnStylePreviewPositionSecondsChanged(double value)
     {
-        StylePreviewPositionText = TimeSpan.FromSeconds(Math.Max(0, value))
-            .ToString(@"h\:mm\:ss");
+        StylePreviewPositionText = FormatPreviewPosition(value);
         UpdateActivePreviewSubtitle();
         QueueSubtitleStylePreview();
     }

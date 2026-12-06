@@ -39,20 +39,28 @@ internal static class RemuxSubtitleStyle
             fontName = "Arial";
         }
 
-        // Applied as ASS override tags without modifying any original subtitle data.
-        var styleTag = $@"\fn{fontName}\fs{Math.Clamp(fontSize, 8, 200)}\b{(bold ? 1 : 0)}\i{(italic ? 1 : 0)}\bord{Math.Clamp(outline, 0, 12)}\shad0";
+        // Keep dimensions valid without imposing arbitrary pixel limits. Use the same
+        // values for override tags and for a newly created SRT-to-ASS default style.
+        fontSize = Math.Max(1, fontSize);
+        outline = Math.Max(0, outline);
+        var styleTag = $@"\fn{fontName}\fs{fontSize}\b{(bold ? 1 : 0)}\i{(italic ? 1 : 0)}\bord{outline}\shad0";
         foreach (var p in subtitle.Paragraphs)
         {
             var text = p.Text;
-            var hasPosition = Regex.IsMatch(text, @"\\pos\(\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\)");
-            if (hasPosition && verticalOffset != 0)
+            if (verticalOffset != 0)
             {
-                text = Regex.Replace(text, @"\\pos\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)",
+                text = Regex.Replace(text, @"\\pos\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)",
                     match =>
                     {
-                        var x = double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-                        var y = double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-                        return $@"\pos({x.ToString("0.##", CultureInfo.InvariantCulture)},{Math.Clamp(y + verticalOffset, 0, Math.Max(videoHeight, 1)).ToString("0.##", CultureInfo.InvariantCulture)})";
+                        if (!double.TryParse(match.Groups[2].Value, NumberStyles.Float,
+                            CultureInfo.InvariantCulture, out var y) || !double.IsFinite(y))
+                        {
+                            return match.Value;
+                        }
+
+                        // ASS positions use the script's coordinate system and may lie
+                        // outside the frame. Only apply the requested offset to Y.
+                        return $@"\pos({match.Groups[1].Value},{(y + verticalOffset).ToString("0.################", CultureInfo.InvariantCulture)})";
                     });
             }
             // Without explicit ASS positions, keep alignment and placement from the
