@@ -839,6 +839,11 @@ public static class InitMenu
                     Header = "Esporta video / MKV (audio e sottotitoli)...",
                     Command = vm.ShowVideoRemuxVideoCommand,
                 },
+                new MenuItem
+                {
+                    Header = "Export .ass...",
+                    Command = vm.ExportCurrentAssCommand,
+                },
                 new Separator(),
                 new MenuItem
                 {
