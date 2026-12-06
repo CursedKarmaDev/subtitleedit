@@ -99,6 +99,11 @@ public static class VideoOcrMediaExport
                 await File.WriteAllTextAsync(subtitleFile, BuildAss(vm), new UTF8Encoding(false));
             }
 
+            if (!FfmpegHelper.IsFfmpegInstalled())
+            {
+                throw new FileNotFoundException("FFmpeg is not installed or configured in Subtitle Edit.");
+            }
+
             var ffmpeg = FfmpegHelper.GetFfmpegLocation();
             if (string.IsNullOrWhiteSpace(ffmpeg))
             {
