@@ -33,9 +33,9 @@ public class RemuxVideoWindow : Window
         UiUtil.InitializeWindow(this, GetType().Name);
         Title = Se.Language.Video.RemuxVideoTitle;
         CanResize = true;
-        Width = 920;
-        Height = 660;
-        MinWidth = 740;
+        Width = 1120;
+        Height = 760;
+        MinWidth = 840;
         MinHeight = 500;
         Background = EditorChrome.WindowBrush;
         EditorChrome.AddEditorStyles(Styles);
@@ -65,7 +65,7 @@ public class RemuxVideoWindow : Window
             ColumnDefinitions =
             {
                 new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
-                new ColumnDefinition(new GridLength(320)),
+                new ColumnDefinition(new GridLength(430)),
             },
         };
         content.Add(MakeListsPanel(vm), 0, 0);
@@ -308,7 +308,7 @@ public class RemuxVideoWindow : Window
         var italicSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleItalic), "Italic");
         var previewImage = new Image
         {
-            Height = 190,
+            Height = 230,
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
