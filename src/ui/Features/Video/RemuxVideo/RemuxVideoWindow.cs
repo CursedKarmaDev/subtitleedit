@@ -288,8 +288,17 @@ public class RemuxVideoWindow : Window
         captionOffsetRows.Children.Add(captionOffsetHint);
         captionOffsetRows.Bind(Visual.IsVisibleProperty, new Binding(nameof(vm.IsCaptionOffsetVisible)));
 
+        var includeAudioSwitch = EditorChrome.MakeSwitch(nameof(vm.IncludeAudioInVideo),
+            "Include selected audio in video");
+        includeAudioSwitch.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+        var separateAudioSwitch = EditorChrome.MakeSwitch(nameof(vm.ExportAudioSeparately),
+            "Export selected audio as separate .mka");
+        separateAudioSwitch.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+
         var outputRows = new StackPanel { Spacing = 8 };
         outputRows.Children.Add(Row(Caption(l.RemuxVideoOutputFormat), comboBoxFormat));
+        outputRows.Children.Add(EditorChrome.MakeSwitchRow(includeAudioSwitch, "Include selected audio in video"));
+        outputRows.Children.Add(EditorChrome.MakeSwitchRow(separateAudioSwitch, "Export selected audio as separate .mka"));
         outputRows.Children.Add(subtitlesAsRow);
         outputRows.Children.Add(captionsHint);
         outputRows.Children.Add(captionOffsetRows);
