@@ -1178,13 +1178,13 @@ public partial class RemuxVideoViewModel : ObservableObject
                 StyleFontSize, StyleBold, StyleItalic, StyleOutline, StyleVerticalOffset,
                 size.Width, size.Height);
 
-            // libavfilter's filename parser requires escaping the Windows drive colon.
-            // Quotes inside the escaped path are already stripped by FFmpeg's filter parser.
-            var escaped = assPath.Replace("\\", "/").Replace(":", "\\:")
-                .Replace("'", "\\'").Replace("[", "\\[").Replace("]", "\\]");
+            // Run FFmpeg from the temp folder and reference the ASS by its simple
+            // filename: avoiding a Windows drive colon keeps libass filter parsing stable.
+            var previewAssName = Path.GetFileName(assPath);
             var info = new ProcessStartInfo
             {
                 FileName = FfmpegHelper.GetFfmpegLocation(),
+                WorkingDirectory = Path.GetTempPath(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardError = true,
@@ -1193,7 +1193,7 @@ public partial class RemuxVideoViewModel : ObservableObject
             {
                 "-hide_banner", "-nostdin", "-y", "-ss",
                 Math.Max(0, StylePreviewSeconds).ToString(CultureInfo.InvariantCulture),
-                "-i", VideoFileName, "-vf", $"ass=filename='{escaped}',scale=960:-2",
+                "-i", Path.GetFullPath(VideoFileName), "-vf", $"ass=filename='{previewAssName}',scale=960:-2",
                 "-frames:v", "1", pngPath
             })
             {
