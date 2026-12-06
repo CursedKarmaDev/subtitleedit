@@ -61,11 +61,34 @@ public static class VideoOcrMediaExport
         }
     }
 
-    /// <param name="attachAss">Attach the current OCR lines as a selectable ASS subtitle track.</param>
-    public static async Task CreateMkvAsync(Window window, VideoOcrViewModel vm, bool attachAss)
+    /// <summary>Pick a previously edited or translated ASS file and mux it with the original video.</summary>
+    public static async Task AttachExistingAssAsync(Window window, VideoOcrViewModel vm)
+    {
+        if (vm.IsRunning)
+        {
+            return;
+        }
+
+        var selections = await NativePickers.OpenFilePickerAsync(window, new FilePickerOpenOptions
+        {
+            Title = "Choose an ASS subtitle file to include in the MKV",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { AssFileType },
+        });
+        var fileName = selections.FirstOrDefault()?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(fileName) &&
+            string.Equals(Path.GetExtension(fileName), ".ass", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(fileName))
+        {
+            await CreateMkvAsync(window, vm, true, fileName);
+        }
+    }
+
+    /// <param name="attachAss">Attach the current OCR lines or a separately selected ASS as a selectable track.</param>
+    public static async Task CreateMkvAsync(Window window, VideoOcrViewModel vm, bool attachAss, string? externalAss = null)
     {
         if (vm.IsRunning || string.IsNullOrWhiteSpace(vm.VideoFileName) ||
-            !File.Exists(vm.VideoFileName) || (attachAss && vm.Lines.Count == 0))
+            !File.Exists(vm.VideoFileName) || (attachAss && vm.Lines.Count == 0 && externalAss == null))
         {
             return;
         }
@@ -90,8 +113,8 @@ public static class VideoOcrMediaExport
         string? tempFolder = null;
         try
         {
-            string? subtitleFile = null;
-            if (attachAss)
+            string? subtitleFile = externalAss;
+            if (attachAss && subtitleFile == null)
             {
                 tempFolder = Path.Combine(Path.GetTempPath(), "se-video-ocr-mux-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempFolder);
