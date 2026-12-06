@@ -161,6 +161,11 @@ public partial class RemuxVideoViewModel : ObservableObject
         }
 
         UpdateCanRemux();
+        if (File.Exists(VideoFileName))
+        {
+            // Show a real video frame immediately, like the Video OCR tool.
+            Dispatcher.UIThread.Post(async () => await RefreshSubtitleStylePreview());
+        }
     }
 
     private void UpdateVideoInfo(TimeSpan? duration = null)
@@ -1159,9 +1164,9 @@ public partial class RemuxVideoViewModel : ObservableObject
     [RelayCommand]
     private async Task RefreshSubtitleStylePreview()
     {
-        if (Window == null || SelectedSubtitleFile == null || !File.Exists(VideoFileName))
+        if (Window == null || !File.Exists(VideoFileName))
         {
-            StylePreviewMessage = "Select a video and ASS or SRT subtitle first.";
+            StylePreviewMessage = "Select a video first.";
             return;
         }
 
@@ -1170,17 +1175,20 @@ public partial class RemuxVideoViewModel : ObservableObject
         try
         {
             StylePreviewMessage = "Rendering preview...";
-            var size = await GetVideoDimensions();
             var token = Guid.NewGuid().ToString("N");
-            assPath = Path.Combine(Path.GetTempPath(), $"se-remux-preview-{token}.ass");
             pngPath = Path.Combine(Path.GetTempPath(), $"se-remux-preview-{token}.png");
-            RemuxSubtitleStyle.Create(SelectedSubtitleFile.FileName, assPath, StyleFont,
-                StyleFontSize, StyleBold, StyleItalic, StyleOutline, StyleVerticalOffset,
-                size.Width, size.Height);
+            if (SelectedSubtitleFile != null)
+            {
+                var size = await GetVideoDimensions();
+                assPath = Path.Combine(Path.GetTempPath(), $"se-remux-preview-{token}.ass");
+                RemuxSubtitleStyle.Create(SelectedSubtitleFile.FileName, assPath, StyleFont,
+                    StyleFontSize, StyleBold, StyleItalic, StyleOutline, StyleVerticalOffset,
+                    size.Width, size.Height);
+            }
 
             // Run FFmpeg from the temp folder and reference the ASS by its simple
             // filename: avoiding a Windows drive colon keeps libass filter parsing stable.
-            var previewAssName = Path.GetFileName(assPath);
+            var previewAssName = assPath == null ? null : Path.GetFileName(assPath);
             var info = new ProcessStartInfo
             {
                 FileName = FfmpegHelper.GetFfmpegLocation(),
@@ -1193,7 +1201,10 @@ public partial class RemuxVideoViewModel : ObservableObject
             {
                 "-hide_banner", "-nostdin", "-y", "-ss",
                 Math.Max(0, StylePreviewSeconds).ToString(CultureInfo.InvariantCulture),
-                "-i", Path.GetFullPath(VideoFileName), "-vf", $"ass=filename='{previewAssName}',scale=960:-2",
+                "-i", Path.GetFullPath(VideoFileName),
+                "-vf", previewAssName == null
+                    ? "scale=960:-2"
+                    : $"ass=filename='{previewAssName}',scale=960:-2",
                 "-frames:v", "1", pngPath
             })
             {
@@ -1216,7 +1227,9 @@ public partial class RemuxVideoViewModel : ObservableObject
             var previous = StylePreviewImage;
             StylePreviewImage = bitmap;
             previous?.Dispose();
-            StylePreviewMessage = $"Preview at {StylePreviewSeconds}s (changes apply to ASS track only)";
+            StylePreviewMessage = previewAssName == null
+                ? $"Preview at {StylePreviewSeconds}s. Select a subtitle file in Tracks."
+                : $"Preview at {StylePreviewSeconds}s (ASS subtitle styling is shown)";
         }
         catch (Exception exception)
         {
