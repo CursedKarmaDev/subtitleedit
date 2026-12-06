@@ -114,7 +114,7 @@ public static class VideoOcrMediaExport
             };
             startInfo.ArgumentList.Add("-hide_banner");
             startInfo.ArgumentList.Add("-nostdin");
-            startInfo.ArgumentList.Add("-n");
+            startInfo.ArgumentList.Add("-y");
             startInfo.ArgumentList.Add("-i");
             startInfo.ArgumentList.Add(vm.VideoFileName);
             if (subtitleFile != null)
@@ -133,13 +133,7 @@ public static class VideoOcrMediaExport
             }
             startInfo.ArgumentList.Add("-c");
             startInfo.ArgumentList.Add("copy");
-            if (subtitleFile != null)
-            {
-                // FFmpeg can copy ASS from its own demuxer into Matroska.
-                // The added track retains all ASS styles, PlayRes and position tags.
-                startInfo.ArgumentList.Add("-metadata:s:s:0");
-                startInfo.ArgumentList.Add("title=Video OCR");
-            }
+            // Matroska accepts ASS streams directly; copy retains ASS positioning.
             startInfo.ArgumentList.Add(output);
 
             using var process = new Process { StartInfo = startInfo };
@@ -211,7 +205,7 @@ public static class VideoOcrMediaExport
         string extension, string suffix, FilePickerFileType fileType)
     {
         var baseName = Path.GetFileNameWithoutExtension(vm.VideoFileName);
-        var suggestedName = suffix.StartsWith(".") ? baseName + suffix : baseName + suffix;
+        var suggestedName = baseName + suffix;
         var selected = await NativePickers.SaveFilePickerAsync(window, new FilePickerSaveOptions
         {
             Title = extension == ".ass" ? "Export OCR subtitles as ASS" : "Save Matroska video",
@@ -232,7 +226,9 @@ public static class VideoOcrMediaExport
             : path + extension;
     }
 
-    private static Task ShowFailure(Window window, Exception exception) =>
-        MessageBox.Show(window, "Video OCR export failed", exception.Message,
+    private static async Task ShowFailure(Window window, Exception exception)
+    {
+        await MessageBox.Show(window, "Video OCR export failed", exception.Message,
             MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
 }
