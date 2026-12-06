@@ -248,10 +248,9 @@ public class RemuxVideoWindow : Window
             new Binding(nameof(vm.StylePreviewPositionText)) { Source = vm, Mode = BindingMode.OneWay });
         void CommitTime()
         {
-            if (!vm.TrySetPreviewPositionFromText(timeInput.Text))
-            {
-                timeInput.Text = vm.StylePreviewPositionText;
-            }
+            vm.TrySetPreviewPositionFromText(timeInput.Text);
+            // Reapply normalized h:mm:ss on success and restore the previous value on failure.
+            timeInput.Text = vm.StylePreviewPositionText;
         }
         timeInput.KeyDown += (_, e) =>
         {
