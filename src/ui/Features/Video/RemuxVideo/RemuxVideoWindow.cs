@@ -221,21 +221,45 @@ public class RemuxVideoWindow : Window
         var hint = EditorChrome.MakeBoundHint(nameof(vm.StylePreviewMessage));
         hint.TextWrapping = TextWrapping.Wrap;
 
-        var timeBox = UiUtil.MakeNumericUpDownInt(0, 100000, 120, 110, vm,
-            nameof(vm.StylePreviewSeconds));
-        var refresh = UiUtil.MakeButton("Preview frame", vm.RefreshSubtitleStylePreviewCommand);
-        refresh.Bind(Button.IsEnabledProperty, NotRemuxing(vm));
-        var controls = new StackPanel
+        // Match the Video OCR timeline: drag the slider to seek, with a precise
+        // h:mm:ss readout and a preview refreshed after a short debounce.
+        var timeline = new Slider
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            Children =
+            Minimum = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        timeline.Bind(Slider.MaximumProperty,
+            new Binding(nameof(vm.StylePreviewDurationSeconds)) { Source = vm });
+        timeline.Bind(Slider.ValueProperty,
+            new Binding(nameof(vm.StylePreviewPositionSeconds)) { Source = vm, Mode = BindingMode.TwoWay });
+        var timeLabel = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 65,
+            FontSize = EditorChrome.FieldFontSize,
+        };
+        timeLabel.Bind(TextBlock.TextProperty,
+            new Binding(nameof(vm.StylePreviewPositionText)) { Source = vm });
+
+        var controls = new Grid
+        {
+            ColumnSpacing = 8,
+            ColumnDefinitions =
             {
-                new TextBlock { Text = "Time (seconds)", VerticalAlignment = VerticalAlignment.Center },
-                timeBox,
-                refresh,
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+                new ColumnDefinition(GridLength.Auto),
             },
         };
+        controls.Add(new TextBlock { Text = "Preview position", VerticalAlignment = VerticalAlignment.Center }, 0, 0);
+        controls.Add(timeline, 0, 1);
+        controls.Add(timeLabel, 0, 2);
+
+        var refresh = UiUtil.MakeButton("Preview current frame", vm.RefreshSubtitleStylePreviewCommand);
+        refresh.Bind(Button.IsEnabledProperty, NotRemuxing(vm));
+        var activeSubtitle = EditorChrome.MakeBoundHint(nameof(vm.StylePreviewActiveText));
+        activeSubtitle.TextWrapping = TextWrapping.Wrap;
         var panel = new Grid
         {
             Margin = new Thickness(14),
@@ -243,6 +267,8 @@ public class RemuxVideoWindow : Window
             {
                 new RowDefinition(GridLength.Auto),
                 new RowDefinition(new GridLength(1, GridUnitType.Star)),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Auto),
             },
@@ -255,7 +281,9 @@ public class RemuxVideoWindow : Window
         }, 0);
         panel.Add(frame, 1);
         panel.Add(controls, 2);
-        panel.Add(hint, 3);
+        panel.Add(refresh, 3);
+        panel.Add(activeSubtitle, 4);
+        panel.Add(hint, 5);
         return panel;
     }
 
