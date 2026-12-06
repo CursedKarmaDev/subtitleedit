@@ -28,6 +28,7 @@ public class SeVideoOcr
     public int BrightnessMinimum { get; set; }
     public int MaxImageWidth { get; set; }
     public bool AddAssaPositionTag { get; set; }
+    public bool PreserveOcrTextPositions { get; set; }
 
     /// <summary>Run the OCR fix engine (replace lists + spell check marking) on the result lines.</summary>
     public bool FixOcrErrors { get; set; }
@@ -87,6 +88,7 @@ public class SeVideoOcr
         BrightnessMinimum = 190;
         MaxImageWidth = 720;
         AddAssaPositionTag = false;
+        PreserveOcrTextPositions = true;
         FixOcrErrors = true;
         DictionaryFileName = string.Empty;
 
