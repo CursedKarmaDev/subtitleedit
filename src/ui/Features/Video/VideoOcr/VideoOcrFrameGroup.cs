@@ -28,6 +28,10 @@ public class VideoOcrFrameGroup
     /// </summary>
     public double Confidence { get; set; } = 1.0;
 
+    /// <summary>Center of the filtered PaddleOCR text boxes in cropped-frame pixels.</summary>
+    public double? OcrCenterX { get; set; }
+    public double? OcrCenterY { get; set; }
+
     /// <summary>
     /// File name of another sampled frame belonging to this group, by its 0-based frame
     /// index (the extraction writes "img000000.jpg" ... into one folder).
