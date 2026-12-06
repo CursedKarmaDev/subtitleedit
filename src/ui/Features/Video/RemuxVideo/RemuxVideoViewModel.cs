@@ -430,6 +430,33 @@ public partial class RemuxVideoViewModel : ObservableObject
         QueueSubtitleStylePreview();
     }
 
+    /// <summary>
+    /// Seek from the editable OCR-style timestamp field. Accept h:mm:ss or mm:ss;
+    /// clamp to the actual video duration and synchronize slider and caption lookup.
+    /// </summary>
+    public bool TrySetPreviewPositionFromText(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return false;
+        }
+
+        var formats = new[] { @"h\:mm\:ss", @"hh\:mm\:ss", @"m\:ss", @"mm\:ss" };
+        if (!TimeSpan.TryParseExact(input.Trim(), formats, CultureInfo.InvariantCulture,
+                out var requested) || requested.TotalSeconds < 0)
+        {
+            return false;
+        }
+
+        StylePreviewPositionSeconds = Math.Clamp(requested.TotalSeconds, 0,
+            Math.Max(0, StylePreviewDurationSeconds));
+        // A valid value may be identical to the existing one, so normalize the text
+        // explicitly even if OnStylePreviewPositionSecondsChanged does not fire.
+        StylePreviewPositionText = TimeSpan.FromSeconds(StylePreviewPositionSeconds)
+            .ToString(@"h\:mm\:ss");
+        return true;
+    }
+
     partial void OnStylePreviewPositionSecondsChanged(double value)
     {
         StylePreviewPositionText = TimeSpan.FromSeconds(Math.Max(0, value))
