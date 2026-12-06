@@ -55,12 +55,8 @@ internal static class RemuxSubtitleStyle
                         return $@"\pos({x.ToString("0.##", CultureInfo.InvariantCulture)},{Math.Clamp(y + verticalOffset, 0, Math.Max(videoHeight, 1)).ToString("0.##", CultureInfo.InvariantCulture)})";
                     });
             }
-            else if (!hasPosition && verticalOffset != 0)
-            {
-                // For ordinary SRT/ASS captions the user's offset is relative to the bottom.
-                var y = Math.Clamp(videoHeight - 60 + verticalOffset, 0, Math.Max(videoHeight, 1));
-                text = $@"{{\an2\pos({Math.Max(1, videoWidth) / 2},{y})}}" + text;
-            }
+            // Without explicit ASS positions, keep alignment and placement from the
+            // original ASS style. Never fabricate a bottom-center position here.
 
             // Place font overrides after existing initial position tags, preserving positions.
             if (text.StartsWith("{\\", StringComparison.Ordinal))
@@ -85,13 +81,12 @@ internal static class RemuxSubtitleStyle
                 AdvancedSubStationAlpha.HeaderNoStyles, "Styled subtitles", defaultStyle.ToRawAss());
         }
 
-        // OCR positions are absolute pixels of the source resolution; preserve a matching PlayRes.
-        if (videoWidth > 0 && videoHeight > 0)
+        // ASS files own their coordinate system. Never rewrite their PlayResX/Y:
+        // \pos, \move, \an, and style margins must be interpreted in the original
+        // script resolution. SRT has none, so set PlayRes to the source video size.
+        if (ext.Equals(".srt", StringComparison.OrdinalIgnoreCase) && videoWidth > 0 && videoHeight > 0)
         {
-            var header = subtitle.Header;
-            header = Regex.Replace(header, @"(?m)^PlayResX:.*\r?\n?", "");
-            header = Regex.Replace(header, @"(?m)^PlayResY:.*\r?\n?", "");
-            subtitle.Header = header.Replace("ScriptType: v4.00+",
+            subtitle.Header = subtitle.Header.Replace("ScriptType: v4.00+",
                 $"ScriptType: v4.00+{Environment.NewLine}PlayResX: {videoWidth}{Environment.NewLine}PlayResY: {videoHeight}");
         }
 
