@@ -501,6 +501,7 @@ public partial class PaddleOcr
             Item = input.Item,
             Text = text,
             Confidence = confidence,
+            Regions = regions,
         });
     }
 
