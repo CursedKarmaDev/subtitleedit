@@ -26,7 +26,7 @@ public class RemuxVideoWindow : Window
 {
     private Button? _buttonBrowseVideo;
 
-    private const double LabelWidth = 96;
+    private const double LabelWidth = 145;
 
     public RemuxVideoWindow(RemuxVideoViewModel vm)
     {
@@ -233,14 +233,35 @@ public class RemuxVideoWindow : Window
             new Binding(nameof(vm.StylePreviewDurationSeconds)) { Source = vm });
         timeline.Bind(Slider.ValueProperty,
             new Binding(nameof(vm.StylePreviewPositionSeconds)) { Source = vm, Mode = BindingMode.TwoWay });
-        var timeLabel = new TextBlock
+        // Unlike the OCR readout, this is editable: Enter or losing focus seeks to
+        // h:mm:ss while keeping the slider as the single source of playback position.
+        var timeInput = new TextBox
         {
+            Width = 108,
+            MinWidth = 108,
+            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            MinWidth = 65,
-            FontSize = EditorChrome.FieldFontSize,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Watermark = "hh:mm:ss",
         };
-        timeLabel.Bind(TextBlock.TextProperty,
-            new Binding(nameof(vm.StylePreviewPositionText)) { Source = vm });
+        timeInput.Bind(TextBox.TextProperty,
+            new Binding(nameof(vm.StylePreviewPositionText)) { Source = vm, Mode = BindingMode.OneWay });
+        void CommitTime()
+        {
+            if (!vm.TrySetPreviewPositionFromText(timeInput.Text))
+            {
+                timeInput.Text = vm.StylePreviewPositionText;
+            }
+        }
+        timeInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                CommitTime();
+                e.Handled = true;
+            }
+        };
+        timeInput.LostFocus += (_, _) => CommitTime();
 
         var controls = new Grid
         {
@@ -254,7 +275,7 @@ public class RemuxVideoWindow : Window
         };
         controls.Add(new TextBlock { Text = "Preview position", VerticalAlignment = VerticalAlignment.Center }, 0, 0);
         controls.Add(timeline, 0, 1);
-        controls.Add(timeLabel, 0, 2);
+        controls.Add(timeInput, 0, 2);
 
         var refresh = UiUtil.MakeButton("Preview current frame", vm.RefreshSubtitleStylePreviewCommand);
         refresh.Bind(Button.IsEnabledProperty, NotRemuxing(vm));
@@ -377,16 +398,21 @@ public class RemuxVideoWindow : Window
         var styleEnabled = EditorChrome.MakeSwitch(nameof(vm.ApplySubtitleStyle), "Customize embedded ASS subtitles");
         styleEnabled.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
 
-        var fontBox = UiUtil.MakeTextBox(double.NaN, vm, nameof(vm.StyleFont));
-        var fontSizeBox = UiUtil.MakeNumericUpDownInt(8, 200, 42, 100, vm, nameof(vm.StyleFontSize));
-        var outlineBox = UiUtil.MakeNumericUpDownInt(0, 12, 3, 100, vm, nameof(vm.StyleOutline));
-        var offsetBox = UiUtil.MakeNumericUpDownInt(-1000, 1000, 0, 100, vm, nameof(vm.StyleVerticalOffset));
+        var fontBox = UiUtil.MakeTextBox(240, vm, nameof(vm.StyleFont));
+        fontBox.MinWidth = 200;
+        fontBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var fontSizeBox = UiUtil.MakeNumericUpDownInt(8, 200, 42, 190, vm, nameof(vm.StyleFontSize));
+        var outlineBox = UiUtil.MakeNumericUpDownInt(0, 12, 3, 190, vm, nameof(vm.StyleOutline));
+        var offsetBox = UiUtil.MakeNumericUpDownInt(-1000, 1000, 0, 190, vm, nameof(vm.StyleVerticalOffset));
+        fontSizeBox.MinWidth = 160;
+        outlineBox.MinWidth = 160;
+        offsetBox.MinWidth = 160;
         var boldSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleBold), "Bold");
         var italicSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleItalic), "Italic");
         var stylePanel = new StackPanel { Spacing = 8 };
         stylePanel.Children.Add(Row("Font", fontBox));
-        stylePanel.Children.Add(Row("Size", fontSizeBox));
-        stylePanel.Children.Add(Row("Outline", outlineBox));
+        stylePanel.Children.Add(Row("Font size (px)", fontSizeBox));
+        stylePanel.Children.Add(Row("Outline (px)", outlineBox));
         stylePanel.Children.Add(Row("Height / Y (px)", offsetBox));
         stylePanel.Children.Add(EditorChrome.MakeSwitchRow(boldSwitch, "Bold"));
         stylePanel.Children.Add(EditorChrome.MakeSwitchRow(italicSwitch, "Italic"));
