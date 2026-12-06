@@ -1,4 +1,5 @@
 ﻿using Avalonia.Controls;
+using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -80,6 +81,16 @@ public partial class RemuxVideoViewModel : ObservableObject
     [ObservableProperty] private bool _mixAudio;
     [ObservableProperty] private bool _includeAudioInVideo = true;
     [ObservableProperty] private bool _exportAudioSeparately;
+    [ObservableProperty] private bool _applySubtitleStyle;
+    [ObservableProperty] private bool _styleBold = true;
+    [ObservableProperty] private bool _styleItalic;
+    [ObservableProperty] private string _styleFont = "Arial";
+    [ObservableProperty] private int _styleFontSize = 42;
+    [ObservableProperty] private int _styleOutline = 3;
+    [ObservableProperty] private int _styleVerticalOffset = -15;
+    [ObservableProperty] private int _stylePreviewSeconds = 120;
+    [ObservableProperty] private Bitmap? _stylePreviewImage;
+    [ObservableProperty] private string _stylePreviewMessage = "Select an ASS or SRT subtitle, then click Preview frame.";
     [ObservableProperty] private bool _isMixAudioVisible;
     [ObservableProperty] private bool _isVolumeEnabled;
     [ObservableProperty] private bool _fastStart;
@@ -1130,6 +1141,94 @@ public partial class RemuxVideoViewModel : ObservableObject
                string.Equals(currentVideoFileName, VideoFileName, StringComparison.OrdinalIgnoreCase);
     }
 
+    private async Task<(int Width, int Height)> GetVideoDimensions()
+    {
+        return await Task.Run(() =>
+        {
+            var info = FfmpegMediaInfo2.Parse(VideoFileName);
+            return info?.Dimension != null
+                ? (info.Dimension.Width, info.Dimension.Height)
+                : (1920, 1080);
+        });
+    }
+
+    /// <summary>
+    /// Render the selected subtitle with the pending style changes on one actual video frame.
+    /// This is a preview-only decode and does not change the final video's video/audio streams.
+    /// </summary>
+    [RelayCommand]
+    private async Task RefreshSubtitleStylePreview()
+    {
+        if (Window == null || SelectedSubtitleFile == null || !File.Exists(VideoFileName))
+        {
+            StylePreviewMessage = "Select a video and ASS or SRT subtitle first.";
+            return;
+        }
+
+        string? assPath = null;
+        string? pngPath = null;
+        try
+        {
+            StylePreviewMessage = "Rendering preview...";
+            var size = await GetVideoDimensions();
+            var token = Guid.NewGuid().ToString("N");
+            assPath = Path.Combine(Path.GetTempPath(), $"se-remux-preview-{token}.ass");
+            pngPath = Path.Combine(Path.GetTempPath(), $"se-remux-preview-{token}.png");
+            RemuxSubtitleStyle.Create(SelectedSubtitleFile.FileName, assPath, StyleFont,
+                StyleFontSize, StyleBold, StyleItalic, StyleOutline, StyleVerticalOffset,
+                size.Width, size.Height);
+
+            // libavfilter's filename parser requires escaping the Windows drive colon.
+            // Quotes inside the escaped path are already stripped by FFmpeg's filter parser.
+            var escaped = assPath.Replace("\\", "/").Replace(":", "\\:")
+                .Replace("'", "\\'").Replace("[", "\\[").Replace("]", "\\]");
+            var info = new ProcessStartInfo
+            {
+                FileName = FfmpegHelper.GetFfmpegLocation(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+            };
+            foreach (var arg in new[]
+            {
+                "-hide_banner", "-nostdin", "-y", "-ss",
+                Math.Max(0, StylePreviewSeconds).ToString(CultureInfo.InvariantCulture),
+                "-i", VideoFileName, "-vf", $"ass=filename='{escaped}',scale=960:-2",
+                "-frames:v", "1", pngPath
+            })
+            {
+                info.ArgumentList.Add(arg);
+            }
+
+            using var process = new Process { StartInfo = info };
+            process.Start();
+            var logTask = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            var log = await logTask;
+            if (process.ExitCode != 0 || !File.Exists(pngPath))
+            {
+                throw new IOException("FFmpeg preview failed: " +
+                    log.Substring(Math.Max(0, log.Length - 900)));
+            }
+
+            await using var stream = File.OpenRead(pngPath);
+            var bitmap = new Bitmap(stream);
+            var previous = StylePreviewImage;
+            StylePreviewImage = bitmap;
+            previous?.Dispose();
+            StylePreviewMessage = $"Preview at {StylePreviewSeconds}s (changes apply to ASS track only)";
+        }
+        catch (Exception exception)
+        {
+            StylePreviewMessage = exception.Message;
+        }
+        finally
+        {
+            if (assPath != null) { try { File.Delete(assPath); } catch { } }
+            if (pngPath != null) { try { File.Delete(pngPath); } catch { } }
+        }
+    }
+
     /// <summary>
     /// Save a selected audio stream in a separate .mka container without transcoding.
     /// This does not change whether audio is included in the remuxed video.
@@ -1301,6 +1400,7 @@ public partial class RemuxVideoViewModel : ObservableObject
         }
 
         var captionFiles = isMpg || isMp4WithCaptions ? subFiles : new List<RemuxFileItem>();
+        string? temporaryStyledAss = null;
         var ffmpegOutputFileName = captionFiles.Count > 0
             ? Path.Combine(Path.GetDirectoryName(fullOutput) ?? string.Empty, Path.GetFileNameWithoutExtension(fullOutput) + ".se-temp" + SelectedOutputFormat)
             : OutputFileName;
@@ -1346,6 +1446,26 @@ public partial class RemuxVideoViewModel : ObservableObject
             }
 
             _progressTracker = new FfmpegProgressTracker(durationSeconds);
+
+            if (ApplySubtitleStyle && subFiles.Count > 0)
+            {
+                if (!string.Equals(SelectedOutputFormat, ".mkv", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Styled ASS tracks require MKV output.");
+                }
+
+                var source = SelectedSubtitleFile ?? subFiles[0];
+                if (!subFiles.Any(p => p.FileName == source.FileName))
+                {
+                    throw new InvalidOperationException("Choose a subtitle track before styling.");
+                }
+                temporaryStyledAss = Path.Combine(Path.GetTempPath(), "se-remux-style-" + Guid.NewGuid().ToString("N") + ".ass");
+                var size = await GetVideoDimensions();
+                RemuxSubtitleStyle.Create(source.FileName, temporaryStyledAss, StyleFont, StyleFontSize,
+                    StyleBold, StyleItalic, StyleOutline, StyleVerticalOffset, size.Width, size.Height);
+                subFiles = subFiles.Select(item => item.FileName == source.FileName
+                    ? new RemuxFileItem(temporaryStyledAss) : item).ToList();
+            }
 
             var arguments = BuildFfmpegArguments(audioFiles, subFiles, ffmpegOutputFileName);
 
@@ -1527,6 +1647,10 @@ public partial class RemuxVideoViewModel : ObservableObject
         {
             elapsedTimer?.Stop();
             stopwatch?.Stop();
+            if (temporaryStyledAss != null)
+            {
+                try { File.Delete(temporaryStyledAss); } catch { /* temporary file cleanup */ }
+            }
             IsRemuxing = false;
             IsFinalizing = false;
             _isAddingCaptions = false;
