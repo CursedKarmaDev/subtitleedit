@@ -907,7 +907,11 @@ public partial class VideoOcrViewModel : ObservableObject
             foreach (var rangeScan in rangeScans)
             {
                 // Built per range: a line must not merge across a skipped part of the video.
-                var rangeLines = VideoOcrLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs);
+                // Text in another box may change every frame while the dialogue stays
+                // visible. Establish each region's continuity BEFORE the duration filter.
+                var rangeLines = IsPaddleEngine && PreserveOcrTextPositions
+                    ? VideoOcrPositionedLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs)
+                    : VideoOcrLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs);
                 refineTotal += rangeLines.Count;
                 var refineBefore = refineDone;
                 await VideoOcrTimingRefiner.RefineAsync(
@@ -956,20 +960,21 @@ public partial class VideoOcrViewModel : ObservableObject
             Lines.Clear();
             var number = 1;
             var positionedGroups = rangeScans.SelectMany(scan => scan.Groups).ToList();
-            foreach (var line in mergedLines)
+            var outputParts = mergedLines
+                .SelectMany(line => GetPositionedParts(line, positionedGroups, positionTag))
+                .OrderBy(part => part.StartMs)
+                .ThenBy(part => part.EndMs);
+            foreach (var part in outputParts)
             {
-                foreach (var part in GetPositionedParts(line, positionedGroups, positionTag))
+                var item = new VideoOcrLineItem
                 {
-                    var item = new VideoOcrLineItem
-                    {
-                        Number = number++,
-                        StartTime = TimeSpan.FromMilliseconds(line.StartMs),
-                        EndTime = TimeSpan.FromMilliseconds(line.EndMs),
-                        Text = part.Tag + part.Text,
-                    };
-                    item.PropertyChanged += LineItemPropertyChanged;
-                    Lines.Add(item);
-                }
+                    Number = number++,
+                    StartTime = TimeSpan.FromMilliseconds(part.StartMs),
+                    EndTime = TimeSpan.FromMilliseconds(part.EndMs),
+                    Text = part.Tag + part.Text,
+                };
+                item.PropertyChanged += LineItemPropertyChanged;
+                Lines.Add(item);
             }
 
             ApplyOcrFixes();
@@ -1209,14 +1214,24 @@ public partial class VideoOcrViewModel : ObservableObject
     /// separate subtitle events so simultaneous on-screen labels do not share a center.
     /// ASS tags require the user to save the resulting subtitle as .ass, not .srt.
     /// </summary>
-    private List<(string Text, string Tag)> GetPositionedParts(
+    private List<VideoOcrPositionedLineFormatter.Part> GetPositionedParts(
         VideoOcrLineBuilder.OcrLine line,
         IReadOnlyList<VideoOcrFrameGroup> groups,
         string fallbackTag)
     {
         if (!PreserveOcrTextPositions || !IsPaddleEngine || VideoWidth <= 0 || VideoHeight <= 0)
         {
-            return new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
+            return new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
+        }
+
+        var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
+        var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
+            ? (double)SelectionWidth / maxImageWidth
+            : 1.0;
+        if (line.RegionGroups is { Count: > 0 })
+        {
+            return VideoOcrPositionedLineFormatter.Project(line, FramesPerSecond,
+                SelectionX, SelectionY, scale, VideoWidth, VideoHeight);
         }
 
         var candidate = groups
@@ -1229,15 +1244,10 @@ public partial class VideoOcrViewModel : ObservableObject
 
         if (candidate?.OcrRegions is not { Count: > 0 } regions)
         {
-            return new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
+            return new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
         }
 
-        var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
-        var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
-            ? (double)SelectionWidth / maxImageWidth
-            : 1.0;
-
-        var result = new List<(string Text, string Tag)>();
+        var result = new List<VideoOcrPositionedLineFormatter.Part>();
         foreach (var region in regions)
         {
             var text = regions.Count == 1
@@ -1248,16 +1258,14 @@ public partial class VideoOcrViewModel : ObservableObject
                 continue;
             }
 
-            var x = (int)Math.Round(Math.Clamp(
-                SelectionX + region.BoundingBox.Center.X * scale, 0, VideoWidth));
-            var y = (int)Math.Round(Math.Clamp(
-                SelectionY + region.BoundingBox.Center.Y * scale - 15, 0, VideoHeight));
-            result.Add((text, $@"{{\an5\pos({x},{y})}}"));
+            var tag = VideoOcrPositionedLineFormatter.MakePositionTag(region,
+                SelectionX, SelectionY, scale, VideoWidth, VideoHeight);
+            result.Add(new(text, tag, line.StartMs, line.EndMs));
         }
 
         return result.Count > 0
             ? result
-            : new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
+            : new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
     }
 
     private async Task RunOcr(List<VideoOcrFrameGroup> groups, CancellationToken cancellationToken, bool showPreview = true)

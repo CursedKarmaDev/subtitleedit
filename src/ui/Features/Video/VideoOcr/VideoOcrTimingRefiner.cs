@@ -82,30 +82,39 @@ public static class VideoOcrTimingRefiner
     internal static void ReconcileOverlaps(IReadOnlyList<VideoOcrLineBuilder.OcrLine> lines,
         IReadOnlyList<LineRefinement> refinements)
     {
-        // Only reconcile overlap introduced by refinement. Existing overlap may describe
-        // simultaneous text and is not evidence that either original boundary is wrong.
-        for (var i = 1; i < lines.Count; i++)
+        // Text in different regions may overlap independently. Find the preceding line
+        // on the same track even when other regions are interleaved in the output list.
+        // A null track ID keeps the legacy whole-frame lines together.
+        foreach (var track in Enumerable.Range(0, lines.Count).GroupBy(index => lines[index].RegionTrackId))
         {
-            var previous = lines[i - 1];
-            var current = lines[i];
-            if (current.StartMs >= previous.EndMs ||
-                refinements[i].OriginalStartMs < refinements[i - 1].OriginalEndMs)
+            var indices = track.ToArray();
+            for (var i = 1; i < indices.Length; i++)
             {
-                continue;
-            }
+                var previousIndex = indices[i - 1];
+                var currentIndex = indices[i];
+                var previous = lines[previousIndex];
+                var current = lines[currentIndex];
+                // Only reconcile overlap introduced by refinement. Existing overlap
+                // is not evidence that either original boundary is wrong.
+                if (current.StartMs >= previous.EndMs ||
+                    refinements[currentIndex].OriginalStartMs < refinements[previousIndex].OriginalEndMs)
+                {
+                    continue;
+                }
 
-            if (refinements[i].HasStartTransition && !refinements[i - 1].HasEndTransition &&
-                current.StartMs > previous.StartMs && current.StartMs < current.EndMs)
-            {
-                // A measured appearance must not be delayed to an unconfirmed coarse
-                // end. The previous subtitle gives way at that observed transition.
-                previous.EndMs = current.StartMs;
-            }
-            else if (previous.EndMs < current.EndMs)
-            {
-                // Keep the existing precedence when both boundaries have evidence (or
-                // both are ambiguous), but never erase a line with a non-positive duration.
-                current.StartMs = previous.EndMs;
+                if (refinements[currentIndex].HasStartTransition && !refinements[previousIndex].HasEndTransition &&
+                    current.StartMs > previous.StartMs && current.StartMs < current.EndMs)
+                {
+                    // A measured appearance must not be delayed to an unconfirmed coarse
+                    // end. The previous subtitle gives way at that observed transition.
+                    previous.EndMs = current.StartMs;
+                }
+                else if (previous.EndMs < current.EndMs)
+                {
+                    // Keep the existing precedence when both boundaries have evidence (or
+                    // both are ambiguous), but never erase a line with a non-positive duration.
+                    current.StartMs = previous.EndMs;
+                }
             }
         }
     }
@@ -120,7 +129,8 @@ public static class VideoOcrTimingRefiner
 
         // Start: the subtitle was first seen on the coarse frame at StartMs, so the true
         // appearance lies within the coarse step before it.
-        var startReference = LoadCoarseMask(context, (int)Math.Round((line.StartMs - context.OffsetMs) * context.CoarseFps / 1000.0));
+        var startReference = LoadCoarseMask(context,
+            (int)Math.Round((originalStartMs - context.OffsetMs) * context.CoarseFps / 1000.0), line.RegionGroups);
         if (startReference != null)
         {
             var windowStart = Math.Max(0, line.StartMs - coarseStepMs);
@@ -136,7 +146,8 @@ public static class VideoOcrTimingRefiner
 
         // End: the subtitle was last seen on the coarse frame before EndMs, so the true
         // disappearance lies within the final coarse step.
-        var endReference = LoadCoarseMask(context, (int)Math.Round((line.EndMs - context.OffsetMs) * context.CoarseFps / 1000.0) - 1);
+        var endReference = LoadCoarseMask(context,
+            (int)Math.Round((originalEndMs - context.OffsetMs) * context.CoarseFps / 1000.0) - 1, line.RegionGroups);
         if (endReference != null)
         {
             var windowStart = Math.Max(0, line.EndMs - coarseStepMs);
@@ -240,7 +251,8 @@ public static class VideoOcrTimingRefiner
         return result;
     }
 
-    internal static ReferenceMask? LoadCoarseMask(Context context, int frameIndex)
+    internal static ReferenceMask? LoadCoarseMask(Context context, int frameIndex,
+        IReadOnlyList<VideoOcrFrameGroup>? groupsOverride = null)
     {
         if (frameIndex < 0)
         {
@@ -253,13 +265,7 @@ public static class VideoOcrTimingRefiner
             return null;
         }
 
-        var mask = VideoOcrFrameGrouper.MakeThumbnail(fileName, context.BrightnessMinimum);
-        if (mask != null && context.BrightnessMinimum > 0 && VideoOcrFrameGrouper.IsBlank(mask))
-        {
-            mask = null;
-        }
-
-        var regions = context.Groups.FirstOrDefault(group => frameIndex >= group.StartFrame &&
+        var regions = (groupsOverride ?? context.Groups).FirstOrDefault(group => frameIndex >= group.StartFrame &&
             frameIndex <= group.EndFrame && group.OcrRegions is { Count: > 0 })?.OcrRegions;
         var regionMasks = regions != null
             ? VideoOcrRegionGrouper.CreateMasks(fileName, regions, context.BrightnessMinimum)
@@ -268,6 +274,22 @@ public static class VideoOcrTimingRefiner
             regionMasks.All(VideoOcrFrameGrouper.IsBlank))
         {
             regionMasks = null;
+        }
+
+        if (groupsOverride != null)
+        {
+            // Independent region tracks must never borrow a timing signal from a HUD
+            // or another subtitle elsewhere in the image. Without a readable, non-empty
+            // reference for this region, retain its coarse boundary instead.
+            return regionMasks == null || regionMasks.All(region => region.All(pixel => pixel == 0))
+                ? null
+                : new ReferenceMask(null, regions, regionMasks);
+        }
+
+        var mask = VideoOcrFrameGrouper.MakeThumbnail(fileName, context.BrightnessMinimum);
+        if (mask != null && context.BrightnessMinimum > 0 && VideoOcrFrameGrouper.IsBlank(mask))
+        {
+            mask = null;
         }
 
         return mask == null && regionMasks == null ? null : new ReferenceMask(mask, regions, regionMasks);

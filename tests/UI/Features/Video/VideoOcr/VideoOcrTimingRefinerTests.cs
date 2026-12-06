@@ -210,7 +210,76 @@ public class VideoOcrTimingRefinerTests
         Assert.Equal(4200, lines[3].StartMs);
     }
 
-    private static VideoOcrLineBuilder.OcrLine Line(double start, double end) => new() { StartMs = start, EndMs = end, Text = "Text" };
+    [Fact]
+    public void ReconcileOverlaps_UsesThePrecedingLineOnEachInterleavedRegionTrack()
+    {
+        var lines = new[]
+        {
+            Line(1000, 2000, 1),
+            Line(1500, 3500, 2),
+            Line(1960, 3000, 1),
+            Line(3460, 4500, 2),
+        };
+        var evidence = new[]
+        {
+            new VideoOcrTimingRefiner.LineRefinement(1000, 2000, false, false),
+            new VideoOcrTimingRefiner.LineRefinement(1500, 3500, false, false),
+            new VideoOcrTimingRefiner.LineRefinement(2000, 3000, true, false),
+            new VideoOcrTimingRefiner.LineRefinement(3500, 4500, true, false),
+        };
+
+        VideoOcrTimingRefiner.ReconcileOverlaps(lines, evidence);
+
+        Assert.Equal(1960, lines[0].EndMs);
+        Assert.Equal(1500, lines[1].StartMs);
+        Assert.Equal(3460, lines[1].EndMs);
+        Assert.Equal(1960, lines[2].StartMs);
+        Assert.Equal(3000, lines[2].EndMs);
+        Assert.Equal(3460, lines[3].StartMs);
+    }
+
+    [Fact]
+    public void ReconcileOverlaps_DoesNotAttachANewRegionStartToAnotherRegionsEnd()
+    {
+        var lines = new[] { Line(1000, 2000, 1), Line(1960, 3000, 2) };
+        var evidence = new[]
+        {
+            new VideoOcrTimingRefiner.LineRefinement(1000, 2000, false, false),
+            new VideoOcrTimingRefiner.LineRefinement(2000, 3000, true, false),
+        };
+
+        VideoOcrTimingRefiner.ReconcileOverlaps(lines, evidence);
+
+        Assert.Equal(2000, lines[0].EndMs);
+        Assert.Equal(1960, lines[1].StartMs);
+    }
+
+    [Fact]
+    public void ReconcileOverlaps_NullTrackKeepsLegacyPrecedenceWithoutTouchingInterleavedRegions()
+    {
+        var lines = new[] { Line(1000, 2000), Line(1500, 5000, 1), Line(1960, 3000) };
+        var evidence = new[]
+        {
+            new VideoOcrTimingRefiner.LineRefinement(1000, 2000, false, false),
+            new VideoOcrTimingRefiner.LineRefinement(1500, 5000, false, false),
+            new VideoOcrTimingRefiner.LineRefinement(2000, 3000, true, false),
+        };
+
+        VideoOcrTimingRefiner.ReconcileOverlaps(lines, evidence);
+
+        Assert.Equal(1960, lines[0].EndMs);
+        Assert.Equal(1500, lines[1].StartMs);
+        Assert.Equal(5000, lines[1].EndMs);
+        Assert.Equal(1960, lines[2].StartMs);
+    }
+
+    private static VideoOcrLineBuilder.OcrLine Line(double start, double end, int? regionTrackId = null) => new()
+    {
+        StartMs = start,
+        EndMs = end,
+        Text = "Text",
+        RegionTrackId = regionTrackId,
+    };
 
     [Theory]
     [InlineData(190)]
@@ -310,6 +379,80 @@ public class VideoOcrTimingRefinerTests
         Assert.NotNull(disappearance);
         Assert.False(appearance.Value.IsObserved);
         Assert.False(disappearance.Value.IsObserved);
+    }
+
+    [Theory]
+    [InlineData(190)]
+    [InlineData(0)]
+    public void LoadCoarseMask_RegionOverrideIsolatesCaptionTimingFromChangingHud(int brightnessMinimum)
+    {
+        using var frames = new BoundaryFrames();
+        frames.Write("img000000.jpg", SKColors.White, withText: true);
+        var changedHud = frames.Write("changed-hud.png", SKColors.Black, withText: true);
+        var captionGone = frames.Write("caption-gone.png", SKColors.White, withText: false);
+        var caption = TextRegion();
+        var context = frames.Context(new[]
+        {
+            new VideoOcrFrameGroup { StartFrame = 0, EndFrame = 1, OcrRegions = new[] { TextRegion(0, 0, 40, 30), caption } },
+        }, brightnessMinimum);
+        var line = Line(0, 400, 1);
+        line.RegionGroups = new[]
+        {
+            new VideoOcrFrameGroup { StartFrame = 0, EndFrame = 1, OcrRegions = new[] { caption } },
+        };
+
+        var reference = VideoOcrTimingRefiner.LoadCoarseMask(context, 0, line.RegionGroups);
+
+        Assert.NotNull(reference);
+        Assert.Null(reference.FullFrameMask);
+        Assert.NotNull(reference.RegionMasks);
+        Assert.Single(reference.RegionMasks);
+        Assert.Same(caption, Assert.Single(reference.Regions!));
+        var similarities = VideoOcrTimingRefiner.GetSimilarities(
+            new() { (changedHud, 40), (captionGone, 80) }, reference, context);
+        Assert.True(similarities[0].IsSimilar);
+        Assert.False(similarities[1].IsSimilar);
+
+        // Null remains the legacy whole-frame/group path, where both boxes participate.
+        var legacyReference = VideoOcrTimingRefiner.LoadCoarseMask(context, 0, groupsOverride: null);
+        Assert.NotNull(legacyReference);
+        Assert.NotNull(legacyReference.FullFrameMask);
+        Assert.Equal(2, legacyReference.RegionMasks!.Length);
+        var legacySimilarities = VideoOcrTimingRefiner.GetSimilarities(new() { (changedHud, 40) }, legacyReference, context);
+        Assert.False(Assert.Single(legacySimilarities).IsSimilar);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadCoarseMask_UnavailableRegionOverrideDoesNotFallBackToOtherText(bool invalidBox)
+    {
+        using var frames = new BoundaryFrames();
+        frames.Write("img000000.jpg", SKColors.White, withText: true);
+        var context = frames.Context(new[]
+        {
+            new VideoOcrFrameGroup { StartFrame = 0, EndFrame = 1, OcrRegions = new[] { TextRegion() } },
+        });
+        var groups = invalidBox
+            ? new[] { new VideoOcrFrameGroup { StartFrame = 0, EndFrame = 1, OcrRegions = new[] { new PaddleOcrTextRegion { Text = "Text" } } } }
+            : Array.Empty<VideoOcrFrameGroup>();
+
+        Assert.Null(VideoOcrTimingRefiner.LoadCoarseMask(context, 0, groups));
+        Assert.NotNull(VideoOcrTimingRefiner.LoadCoarseMask(context, 0));
+    }
+
+    [Theory]
+    [InlineData(190)]
+    [InlineData(0)]
+    public void LoadCoarseMask_EmptyRegionReferenceDoesNotUseTheBrightBackground(int brightnessMinimum)
+    {
+        using var frames = new BoundaryFrames();
+        frames.Write("img000000.jpg", SKColors.White, withText: false);
+        var groups = new[] { new VideoOcrFrameGroup { StartFrame = 0, EndFrame = 1, OcrRegions = new[] { TextRegion() } } };
+        var context = frames.Context(groups, brightnessMinimum);
+
+        Assert.Null(VideoOcrTimingRefiner.LoadCoarseMask(context, 0, groups));
+        Assert.NotNull(VideoOcrTimingRefiner.LoadCoarseMask(context, 0));
     }
 
     private static PaddleOcrTextRegion TextRegion(double left = 200, double top = 260, double right = 400, double bottom = 290) => new()

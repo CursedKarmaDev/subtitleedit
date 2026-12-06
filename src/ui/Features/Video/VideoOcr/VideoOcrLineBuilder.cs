@@ -23,6 +23,12 @@ public static class VideoOcrLineBuilder
         public double StartMs { get; set; }
         public double EndMs { get; set; }
         public string Text { get; set; } = string.Empty;
+
+        // Positioned OCR builds text continuity separately for each detected region.
+        // Keep its observations so timing refinement and ASS export use that region,
+        // including every change of position, rather than borrowing a whole-frame result.
+        internal int? RegionTrackId { get; set; }
+        internal IReadOnlyList<VideoOcrFrameGroup>? RegionGroups { get; set; }
     }
 
     private class WorkLine

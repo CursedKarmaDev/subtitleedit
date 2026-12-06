@@ -24,7 +24,7 @@ public class Se
     internal const int CurrentLayoutMigrationVersion = 2;
 
     public static string Version { get; set; } = "v5.5.0-beta20";
-    public const string ForkVersion = "CK OCR Fork v0.2.2";
+    public const string ForkVersion = "CK OCR Fork v0.2.3";
 
     public SeGeneral General { get; set; } = new();
     public List<SeShortCut> Shortcuts { get; set; } = new();
