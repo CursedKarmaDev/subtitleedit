@@ -1,6 +1,6 @@
 # Video OCR — ASS export and MKV conversion (fork feature)
 
-This experimental Video OCR window includes four export/mux actions:
+The experimental fork exposes **two items under the main Video menu**: **Esporta video / MKV (audio e sottotitoli)** and **Export .ass**. The first opens the existing Remux Video dialog with selectable audio/subtitle sources; the second exports the currently edited subtitle as ASS.
 
 - **Export .ass**: save current OCR lines as Advanced SubStation Alpha, including ASS `\\pos(x,y)` tags when Preserve PaddleOCR text position is active.
 - **MP4 → MKV**: remux the opened source video, preserving its original streams with FFmpeg `-map 0 -c copy`.
@@ -28,3 +28,7 @@ When PaddleOCR is selected and **Preserve PaddleOCR text position** is enabled, 
 ## Status
 
 Experimental, not yet validated by a clean Windows build or end-to-end video test. Requires configured FFmpeg. Changes are under a draft pull request and should not be merged/released before build and playback verification.
+
+## Separate audio
+
+The Remux Video dialog now includes **Include selected audio in video** (on by default) and **Export selected audio as separate .mka** (off by default). The selected audio stream is copied without re-encoding into a separate file named `<output>_audio.mka` when enabled. The original video is kept unchanged. Audio/source and subtitle file selection still uses the established Remux Video UI.
