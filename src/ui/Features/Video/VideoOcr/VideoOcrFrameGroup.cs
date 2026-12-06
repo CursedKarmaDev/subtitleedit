@@ -32,6 +32,9 @@ public class VideoOcrFrameGroup
     public double? OcrCenterX { get; set; }
     public double? OcrCenterY { get; set; }
 
+    /// <summary>Recognized regions used to keep simultaneous text at separate locations.</summary>
+    public System.Collections.Generic.IReadOnlyList<Nikse.SubtitleEdit.UiLogic.Ocr.Paddle.PaddleOcrTextRegion>? OcrRegions { get; set; }
+
     /// <summary>
     /// File name of another sampled frame belonging to this group, by its 0-based frame
     /// index (the extraction writes "img000000.jpg" ... into one folder).
