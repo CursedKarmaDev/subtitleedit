@@ -786,7 +786,9 @@ public class VideoOcrWindow : Window
             }
         }, RoutingStrategies.Tunnel);
 
-        return EditorChrome.MakeListPane(Se.Language.General.Lines, tableView);
+        var reportButton = UiUtil.MakeButton(Se.Language.Video.VideoOcr.SaveScanReport, vm.SaveScanReportCommand);
+        ToolTip.SetTip(reportButton, Se.Language.Video.VideoOcr.SaveScanReportHint);
+        return EditorChrome.MakeListPane(Se.Language.General.Lines, tableView, reportButton);
     }
 
     /// <summary>

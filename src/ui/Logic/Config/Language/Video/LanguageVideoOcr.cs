@@ -47,6 +47,9 @@ public class LanguageVideoOcr
     public string TestOcrRunning { get; set; }
     public string TestOcrResultX { get; set; }
     public string TestOcrNoTextFound { get; set; }
+    public string SaveScanReport { get; set; }
+    public string SaveScanReportHint { get; set; }
+    public string ScanReportSavedX { get; set; }
     public string EngineSettings { get; set; }
     public string EngineBuiltIn { get; set; }
     public string EngineExternalServer { get; set; }
@@ -102,6 +105,9 @@ public class LanguageVideoOcr
         TestOcrRunning = "Testing OCR on current frame...";
         TestOcrResultX = "Test result: {0}";
         TestOcrNoTextFound = "Test: no text found in the scan area";
+        SaveScanReport = "Save scan report...";
+        SaveScanReportHint = "Save settings and OCR results to help investigate missing or mistimed subtitles. Tests and scans up to 30 seconds also include sampled images (up to 32 MB).";
+        ScanReportSavedX = "Scan report saved: {0}";
         EngineSettings = "OCR engine settings";
         EngineBuiltIn = "Built into the operating system";
         EngineExternalServer = "External server (installed and managed outside Subtitle Edit)";

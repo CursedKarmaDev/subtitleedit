@@ -47,6 +47,13 @@ public sealed class PaddleOcrResultPoller
     public bool IsComplete => _reported.Count >= _stemsInOrder.Count;
 
     /// <summary>
+    /// Optional diagnostic observer for complete result files, called once after parsing
+    /// with the batch position, original JSON, parse success and parse error. An observer
+    /// failure must never prevent the OCR result from reaching its normal consumer.
+    /// </summary>
+    public Action<int, string, bool, string?>? RawResultObserver { get; set; }
+
+    /// <summary>
     /// Reports every result that has appeared since the last call, lowest line first. Files
     /// still being written are left for the next round.
     /// </summary>
@@ -109,7 +116,17 @@ public sealed class PaddleOcrResultPoller
             _reported.Add(stem);
             handedOver++;
 
-            if (!PaddleOcrResultJson.TryParse(json, out var regions, out var error))
+            var parseSuccess = PaddleOcrResultJson.TryParse(json, out var regions, out var error);
+            try
+            {
+                RawResultObserver?.Invoke(position, json, parseSuccess, error);
+            }
+            catch
+            {
+                // Diagnostics are optional and must not change result delivery.
+            }
+
+            if (!parseSuccess)
             {
                 onParseError?.Invoke(stem, error ?? "unknown error");
             }

@@ -2,6 +2,7 @@
 using Nikse.SubtitleEdit.Features.Ocr.Engines;
 using Nikse.SubtitleEdit.Core.Common;
 using Nikse.SubtitleEdit.Logic.Config;
+using Nikse.SubtitleEdit.Logic.Download;
 using Nikse.SubtitleEdit.UiLogic.Ocr.Paddle;
 using SkiaSharp;
 using System;
@@ -27,6 +28,9 @@ public partial class PaddleOcr
     /// always background clutter (scene text, logos, edge junk) rather than subtitle text.
     /// </summary>
     public int MinConfidencePercent { get; set; }
+
+    /// <summary>Optional diagnostics; observer failures never affect OCR processing.</summary>
+    internal Action<string, object>? DiagnosticObserver { get; set; }
 
     private bool _batchRightToLeft;
     private IProgress<PaddleOcrBatchProgress>? _batchProgress;
@@ -176,6 +180,7 @@ public partial class PaddleOcr
     public async Task OcrBatch(OcrEngineType engineType, List<PaddleOcrBatchInput> bitmaps, string language,
         string mode, IProgress<PaddleOcrBatchProgress> progress, CancellationToken cancellationToken)
     {
+        var requestedEngine = engineType;
         var detName = GetDetectionName(language, mode);
         var recName = GetRecName(language, mode);
         _batchRightToLeft = PaddleOcrModels.IsArabicScript(language);
@@ -205,9 +210,14 @@ public partial class PaddleOcr
                     input.FileName = tempImageFromFile;
                     batchFileNamesList.Add(input);
                 }
-                catch
+                catch (Exception exception)
                 {
-                    // ignore
+                    ReportDiagnostic("input_error", new
+                    {
+                        index = input.Index,
+                        errorType = exception.GetType().Name,
+                        message = exception.Message,
+                    });
                 }
 
                 return;
@@ -228,9 +238,14 @@ public partial class PaddleOcr
                 using var data = image.Encode(SKEncodedImageFormat.Png, 90);
                 await File.WriteAllBytesAsync(tempImage, data.ToArray(), ct);
             }
-            catch
+            catch (Exception exception)
             {
-                // ignore
+                ReportDiagnostic("input_error", new
+                {
+                    index = input.Index,
+                    errorType = exception.GetType().Name,
+                    message = exception.Message,
+                });
                 return;
             }
             finally
@@ -347,6 +362,31 @@ public partial class PaddleOcr
             _errorOutput.Clear();
         }
 
+        var engineReceipt = DiagnosticObserver != null && engineType == OcrEngineType.PaddleOcrStandalone
+            ? DownloadHashManager.TryReadSidecar(Se.PaddleOcrFolder)
+            : null;
+        var modelsReceipt = DiagnosticObserver != null
+            ? DownloadHashManager.TryReadSidecar(Se.PaddleOcrModelsFolder)
+            : null;
+        ReportDiagnostic("engine_start", new
+        {
+            requestedEngine = requestedEngine.ToString(),
+            effectiveEngine = engineType.ToString(),
+            language,
+            mode,
+            detName,
+            recName,
+            orientationName = TextlineOrientationModelName,
+            useTextlineOrientation,
+            executable = Path.GetFileName(paddleOcrPath),
+            pinnedVersion = engineType == OcrEngineType.PaddleOcrStandalone
+                ? StandaloneRelease.TrimEnd('/').Split('/')[^1]
+                : null,
+            engineReceipt = engineReceipt == null ? null : new { key = engineReceipt.Value.Key, hash = engineReceipt.Value.Hash },
+            modelsReceipt = modelsReceipt == null ? null : new { key = modelsReceipt.Value.Key, hash = modelsReceipt.Value.Hash },
+            inputCount = bitmaps.Count,
+            preparedCount = _batchFileNames.Count,
+        });
         Se.WriteToolsLog($"Paddle OCR ({engineType}) starting - Cmd: \"{paddleOcrPath}\" {parameters}");
 
         _batchStopwatch.Restart();
@@ -455,6 +495,14 @@ public partial class PaddleOcr
             Se.LogError($"PaddleOCR stopped early: {Error}");
             Se.WriteToolsLog($"Paddle OCR ({engineType}) stopped early: {Error}");
         }
+
+        ReportDiagnostic("engine_end", new
+        {
+            exitCode = process.ExitCode,
+            expected = _batchFileNames.Count,
+            reported = poller.ReportedCount,
+            error = Error,
+        });
     }
 
     private static string GetLastLines(string text, int count)
@@ -479,7 +527,21 @@ public partial class PaddleOcr
     {
         _pollOrder = _batchFileNames.OrderBy(p => p.Index).ToList();
         var stems = _pollOrder.Select(p => Path.GetFileNameWithoutExtension(p.FileName)).ToList();
-        return new PaddleOcrResultPoller(saveFolder, stems);
+        return new PaddleOcrResultPoller(saveFolder, stems)
+        {
+            RawResultObserver = (position, json, parseSuccess, error) =>
+            {
+                var input = _pollOrder[position];
+                ReportDiagnostic("raw_result", new
+                {
+                    index = input.Index,
+                    stem = Path.GetFileNameWithoutExtension(input.FileName),
+                    json,
+                    parseSuccess,
+                    error,
+                });
+            },
+        };
     }
 
     private List<PaddleOcrBatchInput> _pollOrder = new();
@@ -503,6 +565,18 @@ public partial class PaddleOcr
             Confidence = confidence,
             Regions = regions,
         });
+    }
+
+    private void ReportDiagnostic(string kind, object payload)
+    {
+        try
+        {
+            DiagnosticObserver?.Invoke(kind, payload);
+        }
+        catch
+        {
+            // Diagnostics must not turn a successfully recognised image into a missing line.
+        }
     }
 
     private static void LogParseError(string stem, string message)

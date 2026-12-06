@@ -37,7 +37,62 @@ internal static class VideoOcrRegionGrouper
         int imageSimilarityPercent,
         Func<List<VideoOcrFrameGroup>, CancellationToken, Task> ocr,
         Action<int, int>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int minNewRegionConfidencePercent = 75)
+    {
+        // Keep the coarse identities: discovery has a fixed budget per original group,
+        // even when verification below creates many children.
+        var initialRanges = ranges.Select(range => range.ToList()).ToList();
+        var reads = new Dictionary<string, VideoOcrFrameGroup>(StringComparer.Ordinal);
+        void RememberRead(VideoOcrFrameGroup group)
+        {
+            var snapshot = new VideoOcrFrameGroup { RepresentativeFileName = group.RepresentativeFileName };
+            VideoOcrRegionRecovery.CopyRead(group, snapshot);
+            reads[Path.GetFullPath(group.RepresentativeFileName)] = snapshot;
+        }
+        foreach (var group in ranges.SelectMany(range => range).Where(group => !group.IsBlank))
+        {
+            RememberRead(group);
+        }
+
+        async Task ReadOnce(List<VideoOcrFrameGroup> groups, CancellationToken token)
+        {
+            var unread = groups.Where(group => !reads.ContainsKey(Path.GetFullPath(group.RepresentativeFileName)))
+                .DistinctBy(group => Path.GetFullPath(group.RepresentativeFileName)).ToList();
+            if (unread.Count > 0)
+            {
+                await ocr(unread, token);
+                foreach (var group in unread)
+                {
+                    RememberRead(group);
+                }
+            }
+
+            foreach (var group in groups)
+            {
+                VideoOcrRegionRecovery.CopyRead(reads[Path.GetFullPath(group.RepresentativeFileName)], group);
+            }
+        }
+
+        await RefineKnownRegionsAsync(ranges, brightnessMinimum, imageSimilarityPercent, ReadOnce, progress, cancellationToken);
+        if (await VideoOcrRegionRecovery.RecoverAsync(ranges, initialRanges, reads,
+                brightnessMinimum, imageSimilarityPercent, ReadOnce, cancellationToken, minNewRegionConfidencePercent))
+        {
+            // A recovered read can reveal additional boxes of its own. Verify those by
+            // the usual splitter, without starting another discovery/budget round.
+            await RefineKnownRegionsAsync(ranges, brightnessMinimum, imageSimilarityPercent, ReadOnce, progress,
+                cancellationToken, minNewRegionConfidencePercent);
+        }
+    }
+
+    private static async Task RefineKnownRegionsAsync(
+        IReadOnlyList<List<VideoOcrFrameGroup>> ranges,
+        int brightnessMinimum,
+        int imageSimilarityPercent,
+        Func<List<VideoOcrFrameGroup>, CancellationToken, Task> ocr,
+        Action<int, int>? progress,
+        CancellationToken cancellationToken,
+        int? minimumRecoveredConfidence = null)
     {
         var pending = ranges.SelectMany(range => range).ToList();
         while (pending.Count > 0)
@@ -97,6 +152,21 @@ internal static class VideoOcrRegionGrouper
             if (needsOcr.Count > 0)
             {
                 await ocr(needsOcr, cancellationToken);
+                if (minimumRecoveredConfidence.HasValue)
+                {
+                    await Task.Run(() =>
+                    {
+                        foreach (var (original, parts) in replacements)
+                        {
+                            foreach (var part in parts.Where(part => part.RepresentativeFileName != original.RepresentativeFileName))
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                VideoOcrRegionRecovery.PreserveKnownRegions(part, original, brightnessMinimum,
+                                    imageSimilarityPercent, minimumRecoveredConfidence.Value);
+                            }
+                        }
+                    }, cancellationToken);
+                }
             }
 
             pending = needsOcr;

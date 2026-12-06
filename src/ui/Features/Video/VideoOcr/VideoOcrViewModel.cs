@@ -706,6 +706,8 @@ public partial class VideoOcrViewModel : ObservableObject
         IsRunning = true;
         ProgressText = Se.Language.Video.VideoOcr.TestOcrRunning;
         TestOcrResult = string.Empty;
+        var testPositionSeconds = PreviewPositionSeconds;
+        BeginScanReport("test_frame");
 
         // Its own scratch folder, not the shared temp root: OcrGroups derives the masked-copy
         // folder from the frame's directory, so a brightness minimum wrote full-resolution
@@ -715,26 +717,33 @@ public partial class VideoOcrViewModel : ObservableObject
         var frameFileName = Path.Combine(testFolder, "frame.jpg");
         try
         {
-            await ExtractSingleFrame(frameFileName, PreviewPositionSeconds, cancellationToken);
+            await ExtractSingleFrame(frameFileName, testPositionSeconds, cancellationToken);
             if (!File.Exists(frameFileName) || new FileInfo(frameFileName).Length == 0)
             {
                 throw new Exception("Could not extract the current frame - see log for the ffmpeg command line.");
             }
 
-            var group = new VideoOcrFrameGroup { RepresentativeFileName = frameFileName };
+            var group = new VideoOcrFrameGroup
+            {
+                RepresentativeFileName = frameFileName,
+                OffsetMs = testPositionSeconds * 1000.0,
+            };
             await OcrGroups(new List<VideoOcrFrameGroup> { group }, () => { }, _ => { }, cancellationToken);
 
             ProgressText = string.IsNullOrWhiteSpace(group.Text)
                 ? Se.Language.Video.VideoOcr.TestOcrNoTextFound
                 : string.Format(Se.Language.Video.VideoOcr.TestOcrResultX, group.Text.ReplaceLineEndings(" | "));
             TestOcrResult = ProgressText;
+            FinishScanReport("completed");
         }
         catch (OperationCanceledException)
         {
+            FinishScanReport("cancelled");
             ProgressText = string.Empty;
         }
         catch (Exception exception)
         {
+            FinishScanReport("failed", exception.Message);
             Se.LogError(exception, "Video OCR: test on current frame failed");
             ProgressText = string.Empty;
 
@@ -840,6 +849,7 @@ public partial class VideoOcrViewModel : ObservableObject
         ProgressValue = 0;
         var keptLines = KeepExistingLines ? Lines.ToList() : new List<VideoOcrLineItem>();
         Lines.Clear();
+        BeginScanReport("scan");
 
         var framesFolder = Path.Combine(Path.GetTempPath(), "se_video_ocr_" + Guid.NewGuid());
         Directory.CreateDirectory(framesFolder);
@@ -867,6 +877,8 @@ public partial class VideoOcrViewModel : ObservableObject
             {
                 throw new Exception("No frames were extracted from the video - see log for the ffmpeg command line.");
             }
+
+            _scanReport?.WriteGroups("coarse", rangeScans.SelectMany(scan => scan.Groups), FramesPerSecond);
 
             InitializeOcrFixEngine(contextSubtitle: null);
 
@@ -897,8 +909,11 @@ public partial class VideoOcrViewModel : ObservableObject
                             });
                         }
                     },
-                    cancellationToken);
+                    cancellationToken,
+                    minNewRegionConfidencePercent: 75);
             }
+
+            _scanReport?.WriteGroups("validated", rangeScans.SelectMany(scan => scan.Groups), FramesPerSecond);
 
             var mergedLines = new List<VideoOcrLineBuilder.OcrLine>();
             var refineDone = 0;
@@ -912,6 +927,7 @@ public partial class VideoOcrViewModel : ObservableObject
                 var rangeLines = IsPaddleEngine && PreserveOcrTextPositions
                     ? VideoOcrPositionedLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs)
                     : VideoOcrLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs);
+                _scanReport?.WriteLines("before_timing", rangeLines, FramesPerSecond);
                 refineTotal += rangeLines.Count;
                 var refineBefore = refineDone;
                 await VideoOcrTimingRefiner.RefineAsync(
@@ -945,6 +961,7 @@ public partial class VideoOcrViewModel : ObservableObject
                         }
                     },
                     cancellationToken);
+                _scanReport?.WriteLines("after_timing", rangeLines, FramesPerSecond);
                 refineDone = refineBefore + rangeLines.Count;
                 mergedLines.AddRange(rangeLines);
             }
@@ -977,7 +994,9 @@ public partial class VideoOcrViewModel : ObservableObject
                 Lines.Add(item);
             }
 
+            ReportOutputLines("before_text_fixes");
             ApplyOcrFixes();
+            ReportOutputLines("after_text_fixes");
 
             if (keptLines.Count > 0)
             {
@@ -994,6 +1013,7 @@ public partial class VideoOcrViewModel : ObservableObject
             IsOkEnabled = Lines.Count > 0;
             ProgressValue = 0;
             ProgressText = string.Format(Se.Language.Video.VideoOcr.LinesFoundX, Lines.Count);
+            FinishScanReport(string.IsNullOrEmpty(_ocrStoppedEarlyError) ? "completed" : "stopped_early", _ocrStoppedEarlyError);
 
             if (!string.IsNullOrEmpty(_ocrStoppedEarlyError))
             {
@@ -1016,6 +1036,7 @@ public partial class VideoOcrViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
+            FinishScanReport("cancelled");
             IsRunning = false;
             // Lines still holds the raw per-frame-group preview rows - the merge/filter/tag/
             // refine pipeline only rebuilds it on completion. Inserting those would produce
@@ -1028,6 +1049,7 @@ public partial class VideoOcrViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            FinishScanReport("failed", exception.Message);
             Se.LogError(exception, "Video OCR failed");
 
             RestoreKeptLines(keptLines);
@@ -1332,6 +1354,13 @@ public partial class VideoOcrViewModel : ObservableObject
     private async Task OcrGroups(List<VideoOcrFrameGroup> ocrGroups, Action reportProgress, Action<VideoOcrFrameGroup> addPreviewLine, CancellationToken cancellationToken)
     {
         var engineType = SelectedEngine.EngineType;
+        var scanReport = _scanReport;
+        var reportBatch = scanReport?.NextBatch() ?? 0;
+        for (var index = 0; index < ocrGroups.Count; index++)
+        {
+            scanReport?.Write("ocr_input", new { batch = reportBatch, index, group = scanReport.DescribeGroup(ocrGroups[index], FramesPerSecond) });
+        }
+
         if (engineType is OcrEngineType.PaddleOcrStandalone or OcrEngineType.PaddleOcrPython)
         {
             var language = SelectedPaddleLanguage?.Code ?? "en";
@@ -1357,6 +1386,23 @@ public partial class VideoOcrViewModel : ObservableObject
                         group.OcrCenterX = boxes.Average(region => region.BoundingBox.Center.X);
                         group.OcrCenterY = boxes.Average(region => region.BoundingBox.Center.Y);
                     }
+                    scanReport?.Write("recognition", new
+                    {
+                        batch = reportBatch,
+                        index = p.Index,
+                        rawText = p.Text,
+                        rawConfidence = p.Confidence,
+                        regions = p.Regions?.Select(region => new
+                        {
+                            region,
+                            retained = boxes.Contains(region),
+                            reason = boxes.Contains(region) ? "retained"
+                                : string.IsNullOrWhiteSpace(region.Text) ? "empty_text"
+                                : region.BoundingBox.Width <= 0 || region.BoundingBox.Height <= 0 ? "missing_geometry"
+                                : "confidence_filter",
+                        }).ToArray(),
+                        group = scanReport.DescribeGroup(group, FramesPerSecond),
+                    });
                     reportProgress();
                     addPreviewLine(group);
                 }
@@ -1389,6 +1435,21 @@ public partial class VideoOcrViewModel : ObservableObject
 
             // The frames are already image files on disk, so pass them by file name -
             // one batch, no per-image decode/encode, memory stays flat.
+            if (scanReport is { IncludesImages: true })
+            {
+                for (var index = 0; index < ocrGroups.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    scanReport.Write("input_images", new
+                    {
+                        batch = reportBatch,
+                        index,
+                        original = scanReport.CaptureImage(ocrGroups[index].RepresentativeFileName),
+                        engineInput = scanReport.CaptureImage(ocrFileNames[index]),
+                    });
+                }
+            }
+
             var batch = ocrGroups
                 .Select((g, i) => new PaddleOcrBatchInput { Index = i, SourceFileName = ocrFileNames[i] })
                 .ToList();
@@ -1399,6 +1460,7 @@ public partial class VideoOcrViewModel : ObservableObject
                 // clutter (scene text, logos) rather than subtitle text - same cut VideOCR
                 // applies. Only for Video OCR; the subtitle-bitmap OCR window keeps everything.
                 MinConfidencePercent = 75,
+                DiagnosticObserver = (kind, data) => scanReport?.Write(kind, new { batch = reportBatch, detail = data }),
             };
             await paddleOcr.OcrBatch(engineType, batch, language, mode, progress, cancellationToken);
             if (!string.IsNullOrEmpty(paddleOcr.Error))
@@ -2214,13 +2276,18 @@ public partial class VideoOcrViewModel : ObservableObject
         }
     }
 
-    partial void OnIsRunningChanged(bool value) => _sleepInhibitor.SetActive(value);
+    partial void OnIsRunningChanged(bool value)
+    {
+        _sleepInhibitor.SetActive(value);
+        SaveScanReportCommand.NotifyCanExecuteChanged();
+    }
 
     internal void OnClosing()
     {
         _previewTimer.Stop();
         _cancellationTokenSource.Cancel();
         _sleepInhibitor.Dispose();
+        _scanReport?.Dispose();
 
         try
         {
