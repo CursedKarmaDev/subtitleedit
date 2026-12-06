@@ -928,17 +928,21 @@ public partial class VideoOcrViewModel : ObservableObject
 
             Lines.Clear();
             var number = 1;
+            var positionedGroups = rangeScans.SelectMany(scan => scan.Groups).ToList();
             foreach (var line in mergedLines)
             {
-                var item = new VideoOcrLineItem
+                foreach (var part in GetPositionedParts(line, positionedGroups, positionTag))
                 {
-                    Number = number++,
-                    StartTime = TimeSpan.FromMilliseconds(line.StartMs),
-                    EndTime = TimeSpan.FromMilliseconds(line.EndMs),
-                    Text = GetPositionTag(line, rangeScans.SelectMany(scan => scan.Groups).ToList(), positionTag) + line.Text,
-                };
-                item.PropertyChanged += LineItemPropertyChanged;
-                Lines.Add(item);
+                    var item = new VideoOcrLineItem
+                    {
+                        Number = number++,
+                        StartTime = TimeSpan.FromMilliseconds(line.StartMs),
+                        EndTime = TimeSpan.FromMilliseconds(line.EndMs),
+                        Text = part.Tag + part.Text,
+                    };
+                    item.PropertyChanged += LineItemPropertyChanged;
+                    Lines.Add(item);
+                }
             }
 
             ApplyOcrFixes();
@@ -1173,42 +1177,58 @@ public partial class VideoOcrViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Associate a merged line with a representative PaddleOCR detection from its source frames.
-    /// The frame was cropped and may have been resized; map its text center back to
-    /// the original video coordinates before writing an ASS explicit position tag.
-    /// A fixed -15 px vertical adjustment keeps the translated text above its source.
+    /// Map recognized PaddleOCR polygons from the cropped/downscaled OCR frame back to
+    /// the video coordinate system. Independently positioned regions are emitted as
+    /// separate subtitle events so simultaneous on-screen labels do not share a center.
+    /// ASS tags require the user to save the resulting subtitle as .ass, not .srt.
     /// </summary>
-    private string GetPositionTag(VideoOcrLineBuilder.OcrLine line,
-        IReadOnlyList<VideoOcrFrameGroup> groups, string fallbackTag)
+    private List<(string Text, string Tag)> GetPositionedParts(
+        VideoOcrLineBuilder.OcrLine line,
+        IReadOnlyList<VideoOcrFrameGroup> groups,
+        string fallbackTag)
     {
         if (!PreserveOcrTextPositions || !IsPaddleEngine || VideoWidth <= 0 || VideoHeight <= 0)
         {
-            return fallbackTag;
+            return new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
         }
 
         var candidate = groups
-            .Where(group => group.OcrCenterX.HasValue && group.OcrCenterY.HasValue &&
+            .Where(group => group.OcrRegions is { Count: > 0 } &&
                             group.GetStartMs(FramesPerSecond) <= line.EndMs &&
                             group.GetEndMs(FramesPerSecond) >= line.StartMs)
             .OrderByDescending(group => VideoOcrLineBuilder.GetTextSimilarityPercent(group.Text, line.Text))
             .ThenBy(group => Math.Abs(group.GetStartMs(FramesPerSecond) - line.StartMs))
             .FirstOrDefault();
 
-        if (candidate == null)
+        if (candidate?.OcrRegions is not { Count: > 0 } regions)
         {
-            return fallbackTag;
+            return new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
         }
 
         var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
         var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
             ? (double)SelectionWidth / maxImageWidth
             : 1.0;
-        var x = (int)Math.Round(Math.Clamp(
-            SelectionX + candidate.OcrCenterX!.Value * scale, 0, VideoWidth));
-        var y = (int)Math.Round(Math.Clamp(
-            SelectionY + candidate.OcrCenterY!.Value * scale - 15, 0, VideoHeight));
 
-        return $"{{\\pos({x},{y})}}";
+        var result = new List<(string Text, string Tag)>();
+        foreach (var region in regions)
+        {
+            var text = VideoOcrLineBuilder.CleanOcrResult(region.Text);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                continue;
+            }
+
+            var x = (int)Math.Round(Math.Clamp(
+                SelectionX + region.BoundingBox.Center.X * scale, 0, VideoWidth));
+            var y = (int)Math.Round(Math.Clamp(
+                SelectionY + region.BoundingBox.Center.Y * scale - 15, 0, VideoHeight));
+            result.Add((text, $@"{{\an5\pos({x},{y})}}"));
+        }
+
+        return result.Count > 0
+            ? result
+            : new List<(string Text, string Tag)> { (line.Text, fallbackTag) };
     }
 
     private async Task RunOcr(List<VideoOcrFrameGroup> groups, CancellationToken cancellationToken)
@@ -1294,6 +1314,7 @@ public partial class VideoOcrViewModel : ObservableObject
                         .ToList();
                     if (boxes is { Count: > 0 })
                     {
+                        group.OcrRegions = boxes;
                         group.OcrCenterX = boxes.Average(region => region.BoundingBox.Center.X);
                         group.OcrCenterY = boxes.Average(region => region.BoundingBox.Center.Y);
                     }
