@@ -1881,6 +1881,24 @@ public partial class VideoOcrViewModel : ObservableObject
         }
 
         subtitle.Renumber();
+        if (PreserveOcrTextPositions && IsPaddleEngine)
+        {
+            // ASS explicit positions use PlayRes coordinates, not arbitrary 384x288 defaults.
+            // Match PlayRes to the original video so \\pos coordinates remain correct in 4K.
+            var style = new SsaStyle
+            {
+                FontName = "Arial",
+                FontSize = (decimal)Math.Max(20, Math.Round(VideoHeight / 40.0)),
+                Bold = true,
+                OutlineWidth = 3,
+                ShadowWidth = 0,
+            };
+            var header = string.Format(CultureInfo.InvariantCulture,
+                Nikse.SubtitleEdit.Core.SubtitleFormats.AdvancedSubStationAlpha.HeaderNoStyles,
+                "Positioned Video OCR", style.ToRawAss());
+            subtitle.Header = header.Replace("ScriptType: v4.00+",
+                $"ScriptType: v4.00+{Environment.NewLine}PlayResX: {VideoWidth}{Environment.NewLine}PlayResY: {VideoHeight}");
+        }
         ResultSubtitle = subtitle;
 
         SaveSettings();
