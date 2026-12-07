@@ -4,6 +4,8 @@ namespace Nikse.SubtitleEdit.Logic.Config;
 
 public class SeVideoOcr
 {
+    public const int DefaultMaxGapMs = 500;
+
     public string Engine { get; set; }
     public string PaddleLanguage { get; set; }
 
@@ -27,6 +29,9 @@ public class SeVideoOcr
     public int ImageSimilarityPercent { get; set; }
     public int TextSimilarityPercent { get; set; }
     public int MaxGapMs { get; set; }
+
+    /// <summary>One-time migration of the old 250 ms grouping default; stored to respect later user edits.</summary>
+    public int MaxGapDefaultMigrationVersion { get; set; }
     public int MinDurationMs { get; set; }
     public int BrightnessMinimum { get; set; }
     public int MaxImageWidth { get; set; }
@@ -59,6 +64,22 @@ public class SeVideoOcr
     public int RemoveBurnedInBlurStrength { get; set; }
 
 
+    /// <summary>Increase only the legacy default. Keep other saved values and later edits intact.</summary>
+    public void MigrateMaxGapDefault()
+    {
+        if (MaxGapDefaultMigrationVersion >= 1)
+        {
+            return;
+        }
+
+        if (MaxGapMs == 250)
+        {
+            MaxGapMs = DefaultMaxGapMs;
+        }
+
+        MaxGapDefaultMigrationVersion = 1;
+    }
+
     public SeVideoOcr()
     {
         // Unlike the other two, this setting stores the enum name rather than the display name.
@@ -87,7 +108,7 @@ public class SeVideoOcr
         FramesPerSecond = 5;
         ImageSimilarityPercent = 92;
         TextSimilarityPercent = 80;
-        MaxGapMs = 250;
+        MaxGapMs = DefaultMaxGapMs;
         MinDurationMs = 250;
         BrightnessMinimum = 190;
         MaxImageWidth = 720;

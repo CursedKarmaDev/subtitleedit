@@ -108,7 +108,7 @@ mask, and the inpainted result is available in the exported video.
   also blacked out in the image the engine reads, so darker scene text (shirt prints, credits) does
   not get mixed into the subtitles. Set to 0 to disable (e.g. for dark subtitle text).
 - **Merge lines with similarity (%)** — how similar the text of two consecutive OCR results must be to merge into one line
-- **Max gap between lines (ms)** — maximum time gap allowed when merging
+- **Max gap between lines (ms)** — maximum time gap allowed when merging The new default is **500 ms** (v0.2.7); existing saved defaults of 250 ms migrate once. Longer gaps may join repeated identical captions.
 - **Minimum duration (ms)** — lines shorter than this are dropped (removes OCR blips/false positives)
 - **Add ASSA position tag** — prepend an alignment tag (e.g. `{\an8}` for a top scan area) based on
   the scan area position, for Advanced Sub Station Alpha output

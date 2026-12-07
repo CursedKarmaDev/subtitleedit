@@ -444,7 +444,7 @@ public class VideoOcrWindow : Window
             Se.Language.Video.VideoOcr.TextSimilarityPercentHint));
         postRows.Children.Add(MakeSettingRow(
             Se.Language.Video.VideoOcr.MaxGapMs,
-            NumberField(vm, nameof(vm.MaxGapMs), 0, 10_000, 250),
+            NumberField(vm, nameof(vm.MaxGapMs), 0, 10_000, SeVideoOcr.DefaultMaxGapMs),
             Se.Language.Video.VideoOcr.MaxGapHint));
         postRows.Children.Add(MakeSettingRow(
             Se.Language.Video.VideoOcr.MinDurationMs,

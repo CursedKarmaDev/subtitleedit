@@ -1818,6 +1818,7 @@ public partial class VideoOcrViewModel : ObservableObject
     private void LoadSettings()
     {
         var settings = Se.Settings.Video.VideoOcr;
+        settings.MigrateMaxGapDefault();
         SelectedEngine = Engines.FirstOrDefault(p => p.EngineType.ToString() == settings.Engine) ?? Engines[0];
         OnSelectedEngineChanged(SelectedEngine);
         SelectedAppleVisionLanguage = AppleVisionLanguages.FirstOrDefault(p => p.Code == settings.AppleVisionLanguage)
@@ -1968,6 +1969,7 @@ public partial class VideoOcrViewModel : ObservableObject
         settings.BrightnessMinimum = BrightnessMinimum;
         settings.TextSimilarityPercent = TextSimilarityPercent;
         settings.MaxGapMs = MaxGapMs;
+        settings.MaxGapDefaultMigrationVersion = 1;
         settings.MinDurationMs = MinDurationMs;
         settings.AddAssaPositionTag = AddAssaPositionTag;
         settings.PreserveOcrTextPositions = PreserveOcrTextPositions;
