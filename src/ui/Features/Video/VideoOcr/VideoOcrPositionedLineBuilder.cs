@@ -169,8 +169,178 @@ internal static class VideoOcrPositionedLineBuilder
             }
         }
 
-        return result.OrderBy(line => line.StartMs).ThenBy(line => line.EndMs)
+        var ordered = result.OrderBy(line => line.StartMs).ThenBy(line => line.EndMs)
             .ThenBy(line => line.RegionTrackId ?? int.MaxValue).ToList();
+        return ReconcileCoveredSplitTracks(ordered);
+    }
+
+
+    private sealed record LineShape(VideoOcrLineBuilder.OcrLine Line, string NormalizedText, Bounds Box);
+
+    /// <summary>
+    /// A frame can alternate between detecting one complete subtitle box and two
+    /// overlapping boxes for its individual words. The tracks are deliberately
+    /// independent while building continuity; reconcile them only once a continuous
+    /// complete reading proves both fragments are redundant throughout their time span.
+    /// No time or coordinate is synthesized and no unrelated region is merged.
+    /// </summary>
+    internal static List<VideoOcrLineBuilder.OcrLine> ReconcileCoveredSplitTracks(
+        IReadOnlyList<VideoOcrLineBuilder.OcrLine> lines)
+    {
+        if (lines.Count < 3)
+        {
+            return lines.ToList();
+        }
+
+        var shapes = new List<LineShape>();
+        foreach (var line in lines)
+        {
+            if (line.RegionTrackId == null || line.RegionGroups is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            var normalizedText = Normalize(line.Text);
+            if (normalizedText.Length > 0 && TryGetObservedMedianBox(line, normalizedText, out var box))
+            {
+                shapes.Add(new LineShape(line, normalizedText, box));
+            }
+        }
+
+        var redundant = new HashSet<VideoOcrLineBuilder.OcrLine>();
+        foreach (var complete in shapes.OrderByDescending(shape => shape.NormalizedText.Length)
+                     .ThenByDescending(shape => shape.Line.EndMs - shape.Line.StartMs))
+        {
+            if (redundant.Contains(complete.Line) || complete.NormalizedText.Length < 2)
+            {
+                continue;
+            }
+
+            var fragments = shapes.Where(candidate =>
+                    !ReferenceEquals(candidate.Line, complete.Line) &&
+                    !redundant.Contains(candidate.Line) &&
+                    candidate.Line.RegionTrackId != complete.Line.RegionTrackId &&
+                    candidate.NormalizedText.Length < complete.NormalizedText.Length &&
+                    complete.NormalizedText.Contains(candidate.NormalizedText, StringComparison.Ordinal) &&
+                    candidate.Line.StartMs >= complete.Line.StartMs - 0.001 &&
+                    candidate.Line.EndMs <= complete.Line.EndMs + 0.001 &&
+                    SameCaptionArea(complete.Box, candidate.Box))
+                .ToList();
+
+            // Require a pair which spells the *entire* complete caption. A single
+            // common word in an independent sign must never be treated as a duplicate.
+            for (var i = 0; i < fragments.Count; i++)
+            {
+                for (var j = i + 1; j < fragments.Count; j++)
+                {
+                    if (fragments[i].Line.RegionTrackId == fragments[j].Line.RegionTrackId ||
+                        !FormsOneCoveredCaption(complete, fragments[i], fragments[j]))
+                    {
+                        continue;
+                    }
+
+                    redundant.Add(fragments[i].Line);
+                    redundant.Add(fragments[j].Line);
+                    break;
+                }
+
+                if (redundant.Contains(fragments[i].Line))
+                {
+                    break;
+                }
+            }
+        }
+
+        return lines.Where(line => !redundant.Contains(line)).ToList();
+    }
+
+    private static bool SameCaptionArea(Bounds complete, Bounds fragment)
+    {
+        // The child's box can overlap its neighbour due to detector jitter; it
+        // must still lie on the same row and inside the complete reading's box.
+        var tolerance = Math.Max(4, complete.Height * 0.4);
+        return fragment.Left >= complete.Left - tolerance &&
+               fragment.Right <= complete.Right + tolerance &&
+               Math.Abs(fragment.CenterY - complete.CenterY) <= tolerance &&
+               fragment.Height <= complete.Height * 1.6;
+    }
+
+    private static bool FormsOneCoveredCaption(LineShape complete, LineShape a, LineShape b)
+    {
+        var left = a.Box.Left <= b.Box.Left ? a : b;
+        var right = ReferenceEquals(left, a) ? b : a;
+        if (!string.Equals(left.NormalizedText + right.NormalizedText,
+                complete.NormalizedText, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Two sequential, genuinely different captions must not disappear merely
+        // because their text happens to concatenate to a nearby longer reading.
+        var overlap = Math.Min(a.Line.EndMs, b.Line.EndMs) -
+                      Math.Max(a.Line.StartMs, b.Line.StartMs);
+        var shorterDuration = Math.Min(a.Line.EndMs - a.Line.StartMs,
+                                       b.Line.EndMs - b.Line.StartMs);
+        if (shorterDuration <= 0 || overlap < shorterDuration * 0.7)
+        {
+            return false;
+        }
+
+        var gap = right.Box.Left - left.Box.Right;
+        if (gap > Math.Max(4, complete.Box.Height * 0.75) ||
+            gap < -Math.Min(left.Box.Width, right.Box.Width) * 0.75)
+        {
+            return false;
+        }
+
+        // The pair must span approximately the whole caption, not two small HUD
+        // labels which share a word and happen to sit somewhere inside a big box.
+        var pairLeft = Math.Min(left.Box.Left, right.Box.Left);
+        var pairRight = Math.Max(left.Box.Right, right.Box.Right);
+        var edgeTolerance = Math.Max(6, complete.Box.Height * 0.6);
+        return pairRight - pairLeft >= complete.Box.Width * 0.75 &&
+               Math.Abs(pairLeft - complete.Box.Left) <= edgeTolerance &&
+               Math.Abs(pairRight - complete.Box.Right) <= edgeTolerance;
+    }
+
+    private static bool TryGetObservedMedianBox(
+        VideoOcrLineBuilder.OcrLine line, string normalizedText, out Bounds box)
+    {
+        box = default;
+        var observed = new List<Bounds>();
+        foreach (var group in line.RegionGroups ?? Array.Empty<VideoOcrFrameGroup>())
+        {
+            if (group.OcrRegions is not { Count: 1 } regions ||
+                Normalize(regions[0].Text ?? string.Empty) != normalizedText)
+            {
+                continue;
+            }
+
+            if (TryGetBounds(regions[0].BoundingBox, out var bounds))
+            {
+                observed.Add(bounds);
+            }
+        }
+
+        if (observed.Count == 0)
+        {
+            return false;
+        }
+
+        // Use actual complete-text observations, not the union of transient or
+        // partial OCR boxes; a wrong distant box cannot expand the eligible area.
+        static double Median(IReadOnlyList<Bounds> values, Func<Bounds, double> selector)
+        {
+            var sorted = values.Select(selector).OrderBy(value => value).ToArray();
+            var middle = sorted.Length / 2;
+            return sorted.Length % 2 == 0
+                ? (sorted[middle - 1] + sorted[middle]) / 2
+                : sorted[middle];
+        }
+
+        box = new Bounds(Median(observed, b => b.Left), Median(observed, b => b.Top),
+                         Median(observed, b => b.Right), Median(observed, b => b.Bottom));
+        return box.Width > 0 && box.Height > 0;
     }
 
     private static List<Observation> CreateObservations(VideoOcrFrameGroup source)

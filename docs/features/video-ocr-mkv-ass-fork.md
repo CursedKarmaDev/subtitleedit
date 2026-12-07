@@ -17,6 +17,33 @@ Each recognized region has independent text continuity, so changes in a sign or 
 
 Save in `.ass`; SRT will not preserve absolute positions. OCR noise and missing text can still require review. Existing embedded subtitle streams may already be present in the input and are copied by default.
 
+## Duplicate split OCR tracks (v0.2.8)
+
+When Paddle alternates between a complete reading and two overlapping
+partial boxes for the **same on-screen subtitle**, the positioned builder can
+produce three simultaneous tracks. After building individual text runs, v0.2.8
+removes only a *pair* of partial tracks that:
+
+- Together exactly spell the accepted full caption (ignoring OCR whitespace);
+- Are simultaneous for most of their shorter interval and entirely covered by
+  the continuous full-caption reading;
+- Lie on the same text row, inside its observed box, with matching left/right
+  extents and plausible separation.
+
+The full caption's text, time span and original position observations remain
+unchanged. Independent captions, sequential speech, side signs, genuine moving
+labels and lines with only one matching word are retained. The check is
+conservative: if a full reading is absent or geometry is ambiguous, partial
+tracks are not discarded. It runs **before timing refinement** so the refiner
+works with one caption rather than overlapping duplicates.
+
+The user-provided 20-fps v0.2.7 full-scan report includes the reproduced case
+at 08:48: "我一早就被盯上了" (527800–529250 ms), alongside "我" and
+"一早就被盯上了" (both 528100–529000 ms). These exact observations
+satisfy the new guard. The complete reported scan has 602 runs before timing
+refinement; an independent read-only replay of the reconciliation criteria
+identified this pair alone.
+
 ## Upright subtitle recognition
 
 For Video OCR, **Recognize upside-down text (180°)** is off by default. In the reported missing-line case, Paddle's orientation classifier sometimes treated normal subtitles as upside-down; the same visible text then produced empty or unrelated readings. Leaving this option off avoids that rotation. Enable it only when the scanned video contains upside-down text.
