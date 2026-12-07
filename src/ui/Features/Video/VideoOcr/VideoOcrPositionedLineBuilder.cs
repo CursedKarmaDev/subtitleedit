@@ -16,9 +16,15 @@ internal static class VideoOcrPositionedLineBuilder
 {
     private readonly record struct Bounds(double Left, double Top, double Right, double Bottom)
     {
+        internal double Width => Right - Left;
+        internal double Height => Bottom - Top;
+        internal double CenterY => (Top + Bottom) / 2;
+
         internal bool Overlaps(Bounds other) =>
             Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
     }
+
+    private readonly record struct PositionedRegion(PaddleOcrTextRegion Region, Bounds Box, int SourceIndex);
 
     private sealed class Observation
     {
@@ -175,20 +181,10 @@ internal static class VideoOcrPositionedLineBuilder
             return observations;
         }
 
-        foreach (var region in source.OcrRegions)
+        foreach (var positioned in JoinAdjacentRegions(source))
         {
-            var text = VideoOcrLineBuilder.CleanOcrResult(region.Text);
-            if (text.Length == 0 || !TryGetBounds(region.BoundingBox, out var bounds))
-            {
-                continue;
-            }
-
-            var copy = new PaddleOcrTextRegion
-            {
-                Text = text,
-                Confidence = region.Confidence,
-                BoundingBox = region.BoundingBox,
-            };
+            var region = positioned.Region;
+            var text = region.Text;
             var group = new VideoOcrFrameGroup
             {
                 StartFrame = source.StartFrame,
@@ -197,15 +193,111 @@ internal static class VideoOcrPositionedLineBuilder
                 RepresentativeFileName = source.RepresentativeFileName,
                 Text = text,
                 Confidence = double.IsFinite(region.Confidence) && region.Confidence > 0 ? region.Confidence : 1.0,
-                OcrRegions = new[] { copy },
+                OcrRegions = new[] { region },
                 OcrCenterX = region.BoundingBox.Center.X,
                 OcrCenterY = region.BoundingBox.Center.Y,
                 StartsNewTextRegion = source.StartsNewTextRegion,
             };
-            observations.Add(new Observation { Group = group, Box = bounds, NormalizedText = Normalize(text) });
+            observations.Add(new Observation { Group = group, Box = positioned.Box, NormalizedText = Normalize(text) });
         }
 
         return observations;
+    }
+
+    private static List<PositionedRegion> JoinAdjacentRegions(VideoOcrFrameGroup source)
+    {
+        var regions = new List<PositionedRegion>();
+        for (var i = 0; i < source.OcrRegions!.Count; i++)
+        {
+            var region = source.OcrRegions[i];
+            var text = VideoOcrLineBuilder.CleanOcrResult(region.Text);
+            if (text.Length > 0 && TryGetBounds(region.BoundingBox, out var bounds))
+            {
+                regions.Add(new PositionedRegion(new PaddleOcrTextRegion
+                {
+                    Text = text,
+                    Confidence = region.Confidence,
+                    BoundingBox = region.BoundingBox,
+                }, bounds, i));
+            }
+        }
+
+        // A detector can split one physical line into several boxes (for example
+        // "我" and "一早就被盯上了"). Join only close horizontal neighbours before
+        // establishing continuity; distant signs and separate rows keep their tracks.
+        var clusters = new List<List<PositionedRegion>>();
+        foreach (var region in regions.OrderBy(p => p.Box.Left).ThenBy(p => p.Box.Top))
+        {
+            var adjacent = clusters.Where(cluster => CanAppend(cluster, region)).Take(2).ToList();
+            if (adjacent.Count == 1)
+            {
+                adjacent[0].Add(region);
+            }
+            else
+            {
+                // Ambiguous neighbours must not choose an arbitrary physical line.
+                clusters.Add(new List<PositionedRegion> { region });
+            }
+        }
+
+        var result = new List<PositionedRegion>();
+        foreach (var cluster in clusters.OrderBy(p => p.Min(region => region.SourceIndex)))
+        {
+            if (cluster.Count == 1)
+            {
+                result.Add(cluster[0]);
+                continue;
+            }
+
+            var members = cluster.Select(p => p.Region).ToList();
+            var text = PaddleOcrTextLayout.BuildText(members, 0, false, out var confidence);
+            var reversed = PaddleOcrTextLayout.BuildText(members, 0, true, out _);
+            // The engine already selected the language's reading direction. Reuse its
+            // order when present, without importing any text outside these boxes.
+            var sourceText = source.Text ?? string.Empty;
+            if (sourceText.Contains(reversed, StringComparison.Ordinal) &&
+                !sourceText.Contains(text, StringComparison.Ordinal))
+            {
+                text = reversed;
+            }
+
+            var box = new Bounds(cluster.Min(p => p.Box.Left), cluster.Min(p => p.Box.Top),
+                cluster.Max(p => p.Box.Right), cluster.Max(p => p.Box.Bottom));
+            result.Add(new PositionedRegion(new PaddleOcrTextRegion
+            {
+                Text = text,
+                Confidence = confidence,
+                BoundingBox = new PaddleOcrBoundingBox(
+                    new PaddleOcrPoint(box.Left, box.Top), new PaddleOcrPoint(box.Right, box.Top),
+                    new PaddleOcrPoint(box.Right, box.Bottom), new PaddleOcrPoint(box.Left, box.Bottom)),
+            }, box, cluster.Min(p => p.SourceIndex)));
+        }
+
+        return result;
+    }
+
+    private static bool CanAppend(IReadOnlyList<PositionedRegion> cluster, PositionedRegion next)
+    {
+        static bool IsHorizontal(PositionedRegion region) =>
+            double.IsFinite(region.Box.Width) && double.IsFinite(region.Box.Height) &&
+            double.IsFinite(region.Box.CenterY) &&
+            region.Box.Width >= region.Box.Height * 0.75 &&
+            !region.Region.Text.Contains('\n') && double.IsFinite(region.Region.Confidence);
+
+        if (!IsHorizontal(next) || !IsHorizontal(cluster[0]))
+        {
+            return false;
+        }
+
+        // Measure the whole cluster against its smallest box. Pairwise tolerances
+        // would otherwise let a staircase of boxes drift into another text row.
+        var height = Math.Min(next.Box.Height, cluster.Min(p => p.Box.Height));
+        var tallest = Math.Max(next.Box.Height, cluster.Max(p => p.Box.Height));
+        var minCenterY = Math.Min(next.Box.CenterY, cluster.Min(p => p.Box.CenterY));
+        var maxCenterY = Math.Max(next.Box.CenterY, cluster.Max(p => p.Box.CenterY));
+        var gap = next.Box.Left - cluster[^1].Box.Right;
+        return tallest <= height * 2 && maxCenterY - minCenterY <= height * 0.35 &&
+               gap >= -height * 0.1 && gap <= height * 0.75;
     }
 
     private static bool TryGetBounds(PaddleOcrBoundingBox box, out Bounds bounds)

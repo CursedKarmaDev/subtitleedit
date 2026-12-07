@@ -7,6 +7,9 @@ public class SeVideoOcr
     public string Engine { get; set; }
     public string PaddleLanguage { get; set; }
 
+    /// <summary>Enable 0/180-degree classification only when the video contains upside-down text.</summary>
+    public bool PaddleUseTextlineOrientation { get; set; }
+
     /// <summary>Apple Vision's recognition language, as its BCP-47 tag. macOS only.</summary>
     public string AppleVisionLanguage { get; set; }
     public string OllamaUrl { get; set; }
@@ -65,6 +68,7 @@ public class SeVideoOcr
             ? OcrEngineType.AppleVision.ToString()
             : OcrEngineType.PaddleOcrStandalone.ToString();
         PaddleLanguage = "en";
+        PaddleUseTextlineOrientation = false;
         AppleVisionLanguage = "en-US";
         OllamaUrl = "http://localhost:11434/api/chat";
         OllamaModel = "glm-ocr";

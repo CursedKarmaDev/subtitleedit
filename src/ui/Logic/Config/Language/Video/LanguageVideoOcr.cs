@@ -9,6 +9,8 @@ public class LanguageVideoOcr
     public string BottomHalf { get; set; }
     public string FullFrame { get; set; }
     public string Engine { get; set; }
+    public string PaddleUseTextlineOrientation { get; set; }
+    public string PaddleUseTextlineOrientationHint { get; set; }
     public string Scan { get; set; }
     public string FramesPerSecond { get; set; }
     public string TimeRanges { get; set; }
@@ -67,6 +69,8 @@ public class LanguageVideoOcr
         BottomHalf = "Bottom half";
         FullFrame = "Full frame";
         Engine = "OCR engine";
+        PaddleUseTextlineOrientation = "Recognize upside-down text (180°)";
+        PaddleUseTextlineOrientationHint = "Enable only for upside-down text. Leave off for normal subtitles: orientation classification can incorrectly rotate upright text and cause missing or misread lines.";
         Scan = "Scan";
         FramesPerSecond = "Frames per second";
         TimeRanges = "Time ranges";

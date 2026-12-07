@@ -33,6 +33,7 @@ using System.Threading.Tasks;
 using Nikse.SubtitleEdit.UiLogic.LlamaCpp;
 using Nikse.SubtitleEdit.UiLogic.Ocr.AppleVision;
 using Nikse.SubtitleEdit.UiLogic.Ocr.FixEngine;
+using Nikse.SubtitleEdit.UiLogic.Ocr.Paddle;
 using Nikse.SubtitleEdit.UiLogic.SpellCheck;
 
 namespace Nikse.SubtitleEdit.Features.Video.VideoOcr;
@@ -53,6 +54,7 @@ public partial class VideoOcrViewModel : ObservableObject
     [ObservableProperty] private bool _doFixOcrErrors;
     [ObservableProperty] private ObservableCollection<OcrLanguage2> _paddleLanguages;
     [ObservableProperty] private OcrLanguage2? _selectedPaddleLanguage;
+    [ObservableProperty] private bool _paddleUseTextlineOrientation;
     [ObservableProperty] private ObservableCollection<OcrLanguage2> _appleVisionLanguages;
     [ObservableProperty] private OcrLanguage2? _selectedAppleVisionLanguage;
     [ObservableProperty] private string _ollamaUrl;
@@ -977,8 +979,38 @@ public partial class VideoOcrViewModel : ObservableObject
             Lines.Clear();
             var number = 1;
             var positionedGroups = rangeScans.SelectMany(scan => scan.Groups).ToList();
+            var visualAnchors = new Dictionary<VideoOcrLineBuilder.OcrLine, PaddleOcrTextRegion>();
+            if (PreserveOcrTextPositions && IsPaddleEngine && VideoWidth > 0 && VideoHeight > 0)
+            {
+                var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
+                var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
+                    ? (double)SelectionWidth / maxImageWidth
+                    : 1.0;
+                visualAnchors = await Task.Run(() => VideoOcrVisualPositionStabilizer.FindStableAnchors(
+                    mergedLines, FramesPerSecond, SelectionX, SelectionY, scale, VideoWidth, VideoHeight,
+                    cancellationToken), cancellationToken);
+                if (_scanReport is { } report)
+                {
+                    foreach (var (line, anchor) in visualAnchors)
+                    {
+                        var group = line.RegionGroups?.FirstOrDefault(candidate =>
+                            candidate.OcrRegions?.Any(region => ReferenceEquals(region, anchor)) == true);
+                        report.Write("visual_position_anchor", new
+                        {
+                            line.Text,
+                            line.StartMs,
+                            line.EndMs,
+                            line.RegionTrackId,
+                            region = anchor,
+                            group = group == null ? null : report.DescribeGroup(group, FramesPerSecond),
+                        });
+                    }
+                }
+            }
+
             var outputParts = mergedLines
-                .SelectMany(line => GetPositionedParts(line, positionedGroups, positionTag))
+                .SelectMany(line => GetPositionedParts(line, positionedGroups, positionTag,
+                    visualAnchors.GetValueOrDefault(line)))
                 .OrderBy(part => part.StartMs)
                 .ThenBy(part => part.EndMs);
             foreach (var part in outputParts)
@@ -1239,7 +1271,8 @@ public partial class VideoOcrViewModel : ObservableObject
     private List<VideoOcrPositionedLineFormatter.Part> GetPositionedParts(
         VideoOcrLineBuilder.OcrLine line,
         IReadOnlyList<VideoOcrFrameGroup> groups,
-        string fallbackTag)
+        string fallbackTag,
+        PaddleOcrTextRegion? visualAnchor = null)
     {
         if (!PreserveOcrTextPositions || !IsPaddleEngine || VideoWidth <= 0 || VideoHeight <= 0)
         {
@@ -1253,7 +1286,7 @@ public partial class VideoOcrViewModel : ObservableObject
         if (line.RegionGroups is { Count: > 0 })
         {
             return VideoOcrPositionedLineFormatter.Project(line, FramesPerSecond,
-                SelectionX, SelectionY, scale, VideoWidth, VideoHeight);
+                SelectionX, SelectionY, scale, VideoWidth, VideoHeight, visualAnchor);
         }
 
         var candidate = groups
@@ -1346,6 +1379,15 @@ public partial class VideoOcrViewModel : ObservableObject
     {
         public void Report(T value) => report(value);
     }
+
+    // Both the single-frame test and every scan/discovery batch call OcrGroups. Keep
+    // their Paddle policy in one place without changing subtitle-bitmap OCR defaults.
+    internal PaddleOcr CreatePaddleEngine(Action<string, object>? diagnosticObserver = null) => new()
+    {
+        MinConfidencePercent = 75,
+        UseTextlineOrientation = PaddleUseTextlineOrientation,
+        DiagnosticObserver = diagnosticObserver,
+    };
 
     /// <summary>
     /// Runs the selected OCR engine over the given frame groups, storing each result in
@@ -1454,14 +1496,8 @@ public partial class VideoOcrViewModel : ObservableObject
                 .Select((g, i) => new PaddleOcrBatchInput { Index = i, SourceFileName = ocrFileNames[i] })
                 .ToList();
 
-            var paddleOcr = new PaddleOcr
-            {
-                // Low-confidence regions in a video frame are nearly always background
-                // clutter (scene text, logos) rather than subtitle text - same cut VideOCR
-                // applies. Only for Video OCR; the subtitle-bitmap OCR window keeps everything.
-                MinConfidencePercent = 75,
-                DiagnosticObserver = (kind, data) => scanReport?.Write(kind, new { batch = reportBatch, detail = data }),
-            };
+            var paddleOcr = CreatePaddleEngine(
+                (kind, data) => scanReport?.Write(kind, new { batch = reportBatch, detail = data }));
             await paddleOcr.OcrBatch(engineType, batch, language, mode, progress, cancellationToken);
             if (!string.IsNullOrEmpty(paddleOcr.Error))
             {
@@ -1790,6 +1826,7 @@ public partial class VideoOcrViewModel : ObservableObject
         var paddleLanguage = PaddleOcr.NormalizeLanguageCode(settings.PaddleLanguage);
         SelectedPaddleLanguage = PaddleLanguages.FirstOrDefault(p => p.Code == paddleLanguage) ??
                                  PaddleLanguages.FirstOrDefault(p => p.Code == "en");
+        PaddleUseTextlineOrientation = settings.PaddleUseTextlineOrientation;
         OllamaUrl = settings.OllamaUrl;
         OllamaModel = settings.OllamaModel;
         OllamaLanguage = settings.OllamaLanguage;
@@ -1910,6 +1947,7 @@ public partial class VideoOcrViewModel : ObservableObject
         var settings = Se.Settings.Video.VideoOcr;
         settings.Engine = SelectedEngine.EngineType.ToString();
         settings.PaddleLanguage = SelectedPaddleLanguage?.Code ?? "en";
+        settings.PaddleUseTextlineOrientation = PaddleUseTextlineOrientation;
         settings.AppleVisionLanguage = SelectedAppleVisionLanguage?.Code ?? settings.AppleVisionLanguage;
         settings.OllamaUrl = OllamaUrl;
         settings.OllamaModel = OllamaModel;

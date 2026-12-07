@@ -44,6 +44,7 @@ public partial class VideoOcrViewModel
                 engine = SelectedEngine.EngineType.ToString(),
                 paddleLanguage = SelectedPaddleLanguage?.Code,
                 paddleMode = Se.Settings.Ocr.PaddleOcrMode,
+                PaddleUseTextlineOrientation,
                 FramesPerSecond,
                 BrightnessMinimum,
                 TimeRanges,

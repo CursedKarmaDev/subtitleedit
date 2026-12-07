@@ -316,6 +316,19 @@ public class VideoOcrWindow : Window
         // Paddle OCR settings
         var paddlePanel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4 };
         AddLabeledSetting(paddlePanel, Se.Language.General.Language, comboPaddleLanguage);
+        var paddleOrientation = new CheckBox
+        {
+            Content = Se.Language.Video.VideoOcr.PaddleUseTextlineOrientation,
+            [!CheckBox.IsCheckedProperty] = new Binding(nameof(vm.PaddleUseTextlineOrientation))
+            {
+                Source = vm,
+                Mode = BindingMode.TwoWay,
+            },
+        };
+        AutomationProperties.SetName(paddleOrientation, Se.Language.Video.VideoOcr.PaddleUseTextlineOrientation);
+        ToolTip.SetTip(paddleOrientation, Se.Language.Video.VideoOcr.PaddleUseTextlineOrientationHint);
+        paddleOrientation.WithBindEnabled(nameof(vm.IsRunning), InverseBooleanConverter.Instance);
+        paddlePanel.Children.Add(paddleOrientation);
         paddlePanel.Bind(StackPanel.IsVisibleProperty, new Binding(nameof(vm.IsPaddleEngine)) { Source = vm });
         engineRows.Children.Add(paddlePanel);
 

@@ -29,6 +29,13 @@ public partial class PaddleOcr
     /// </summary>
     public int MinConfidencePercent { get; set; }
 
+    /// <summary>
+    /// Overrides text-line orientation classification for this OCR request. Null keeps
+    /// the existing engine defaults (standalone on, Python off). Video OCR disables it
+    /// for normally oriented subtitles, with an explicit option for upside-down text.
+    /// </summary>
+    public bool? UseTextlineOrientation { get; set; }
+
     /// <summary>Optional diagnostics; observer failures never affect OCR processing.</summary>
     internal Action<string, object>? DiagnosticObserver { get; set; }
 
@@ -110,6 +117,9 @@ public partial class PaddleOcr
     internal static string GetRecName(string language, string mode) => PaddleOcrModels.GetRecName(language, mode);
 
     internal static string GetDetectionName(string language, string mode) => PaddleOcrModels.GetDetectionName(language, mode);
+
+    internal bool ResolveTextlineOrientation(OcrEngineType effectiveEngine) =>
+        UseTextlineOrientation ?? (effectiveEngine != OcrEngineType.PaddleOcrPython);
 
     internal static SKBitmap MakeTransparentBlack(SKBitmap bitmap)
     {
@@ -289,10 +299,10 @@ public partial class PaddleOcr
             paddleOcrPath = GetPaddleOcrPytonPath();
         }
 
-        // Subtitles are always horizontal, so the Python engine skips text-line
-        // orientation classification: it is noticeably faster and avoids loading the
-        // extra cls model. The standalone engine keeps the original behavior.
-        var useTextlineOrientation = engineType != OcrEngineType.PaddleOcrPython;
+        // Resolve after the executable fallback so unchanged callers retain the actual
+        // engine's defaults. Video OCR supplies its own setting: classifying an upright
+        // subtitle as 180 degrees can turn the same visible line into an empty/misread result.
+        var useTextlineOrientation = ResolveTextlineOrientation(engineType);
 
         var parameters = $"ocr -i \"{folder}\" " +
                          $"--use_textline_orientation {(useTextlineOrientation ? "true" : "false")} " +
