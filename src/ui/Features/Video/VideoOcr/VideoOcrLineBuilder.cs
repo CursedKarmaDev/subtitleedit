@@ -23,6 +23,16 @@ public static class VideoOcrLineBuilder
         public double StartMs { get; set; }
         public double EndMs { get; set; }
         public string Text { get; set; } = string.Empty;
+
+        // Only observations admitted to this line's text vote belong to it. Its time
+        // span may also cover a discarded OCR blip, whose position must not be reused.
+        internal IReadOnlyList<VideoOcrFrameGroup> ContributingGroups { get; init; } = Array.Empty<VideoOcrFrameGroup>();
+
+        // Positioned OCR builds text continuity separately for each detected region.
+        // Keep its observations so timing refinement and ASS export use that region,
+        // including every change of position, rather than borrowing a whole-frame result.
+        internal int? RegionTrackId { get; set; }
+        internal IReadOnlyList<VideoOcrFrameGroup>? RegionGroups { get; set; }
     }
 
     private class WorkLine
@@ -30,9 +40,11 @@ public static class VideoOcrLineBuilder
         public double StartMs;
         public double EndMs;
         public readonly Dictionary<string, double> TextDurations = new();
+        public readonly List<VideoOcrFrameGroup> ContributingGroups = new();
 
-        public void AddText(string text, double durationMs)
+        public void AddObservation(VideoOcrFrameGroup group, string text, double durationMs)
         {
+            ContributingGroups.Add(group);
             TextDurations.TryGetValue(text, out var current);
             TextDurations[text] = current + durationMs;
         }
@@ -76,15 +88,17 @@ public static class VideoOcrLineBuilder
 
             if (current != null &&
                 startMs - current.EndMs <= maxGapMs &&
+                (!group.StartsNewTextRegion || Normalize(current.GetMajorityText()) == Normalize(text)) &&
                 GetTextSimilarityPercent(current.GetMajorityText(), text) >= textSimilarityPercent)
             {
                 current.EndMs = endMs;
-                current.AddText(text, weight);
+                current.AddObservation(group, text, weight);
             }
             else if (current != null &&
                      current.EndMs - current.StartMs < minDurationMs &&
                      previous != null &&
                      startMs - previous.EndMs <= maxGapMs &&
+                     (!group.StartsNewTextRegion || Normalize(previous.GetMajorityText()) == Normalize(text)) &&
                      GetTextSimilarityPercent(previous.GetMajorityText(), text) >= textSimilarityPercent)
             {
                 // A single junk observation (scene text flashing over the subtitle, e.g. a
@@ -94,7 +108,7 @@ public static class VideoOcrLineBuilder
                 // line is itself below the minimum duration - so it is going to be dropped
                 // anyway - and the new text continues the line before it, resume that line.
                 previous.EndMs = endMs;
-                previous.AddText(text, weight);
+                previous.AddObservation(group, text, weight);
                 current = previous;
                 previous = null;
             }
@@ -102,7 +116,7 @@ public static class VideoOcrLineBuilder
             {
                 previous = current;
                 current = new WorkLine { StartMs = startMs, EndMs = endMs };
-                current.AddText(text, weight);
+                current.AddObservation(group, text, weight);
                 work.Add(current);
             }
         }
@@ -114,6 +128,7 @@ public static class VideoOcrLineBuilder
                 StartMs = p.StartMs,
                 EndMs = p.EndMs,
                 Text = p.GetMajorityText(),
+                ContributingGroups = Array.AsReadOnly(p.ContributingGroups.ToArray()),
             })
             .ToList();
     }

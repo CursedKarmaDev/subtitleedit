@@ -126,4 +126,122 @@ public class VideoOcrFrameGrouperMaskTests
             Directory.Delete(folder, true);
         }
     }
+
+    [Theory]
+    [InlineData(190)]
+    [InlineData(0)]
+    public void Group_GradualDriftCannotJoinDissimilarFramesThroughTheirNeighbors(int brightnessMinimum)
+    {
+        const int threshold = 92;
+        var folder = Path.Combine(Path.GetTempPath(), "vocr_drift_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var frames = new List<string>();
+            for (var x = 0; x <= 60; x++)
+            {
+                using var bitmap = new SKBitmap(96, 54);
+                using (var canvas = new SKCanvas(bitmap))
+                {
+                    canvas.Clear(SKColors.Black);
+                    using var paint = new SKPaint { Color = SKColors.White };
+                    canvas.DrawRect(x, 20, 30, 12, paint);
+                }
+
+                var fileName = Path.Combine(folder, $"img{x:000000}.png");
+                using var image = SKImage.FromBitmap(bitmap);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                File.WriteAllBytes(fileName, data.ToArray());
+                frames.Add(fileName);
+            }
+
+            var masks = frames.Select(path => VideoOcrFrameGrouper.MakeThumbnail(path, brightnessMinimum)!).ToList();
+            int Similarity(byte[] a, byte[] b) => brightnessMinimum > 0
+                ? VideoOcrFrameGrouper.GetMaskSimilarityPercent(a, b)
+                : VideoOcrFrameGrouper.GetSimilarityPercent(a, b);
+
+            // Every adjacent pair passes the threshold, while the first and last do not.
+            // Comparing neighbors alone therefore used to produce one 61-frame group.
+            for (var i = 1; i < masks.Count; i++)
+            {
+                Assert.True(Similarity(masks[i - 1], masks[i]) >= threshold);
+            }
+            Assert.True(Similarity(masks[0], masks[^1]) < threshold);
+
+            var groups = VideoOcrFrameGrouper.Group(frames, brightnessMinimum, threshold, null, CancellationToken.None);
+
+            Assert.True(groups.Count > 1);
+            var nextFrame = 0;
+            foreach (var group in groups)
+            {
+                Assert.False(group.IsBlank);
+                Assert.Equal(nextFrame, group.StartFrame);
+                Assert.InRange(group.EndFrame, group.StartFrame, frames.Count - 1);
+                Assert.Equal(frames[group.StartFrame + (group.EndFrame - group.StartFrame + 1) / 2],
+                    group.RepresentativeFileName);
+                for (var frame = group.StartFrame; frame <= group.EndFrame; frame++)
+                {
+                    Assert.True(Similarity(masks[group.StartFrame], masks[frame]) >= threshold);
+                }
+                nextFrame = group.EndFrame + 1;
+            }
+            Assert.Equal(frames.Count, nextFrame);
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public void Group_BlankAndUnreadableFramesKeepTheirBoundariesAndProgress()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "vocr_unreadable_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var blank = WriteFrame(folder, "blank.jpg", withText: false);
+            var text = WriteFrame(folder, "text.jpg", withText: true);
+            var unreadable = Path.Combine(folder, "missing.jpg");
+            var frames = new[] { unreadable, blank, blank, text, unreadable, text, unreadable, blank };
+            var progress = new List<(int Current, int Total)>();
+
+            var groups = VideoOcrFrameGrouper.Group(frames, 190, 92,
+                (current, total) => progress.Add((current, total)), CancellationToken.None);
+
+            Assert.Equal(3, groups.Count);
+            Assert.True(groups[0].IsBlank);
+            Assert.Equal((1, 2), (groups[0].StartFrame, groups[0].EndFrame));
+            Assert.False(groups[1].IsBlank);
+            Assert.Equal((3, 6), (groups[1].StartFrame, groups[1].EndFrame));
+            Assert.Equal(text, groups[1].RepresentativeFileName);
+            Assert.True(groups[2].IsBlank);
+            Assert.Equal((7, 7), (groups[2].StartFrame, groups[2].EndFrame));
+            Assert.Equal(Enumerable.Range(1, frames.Length).Select(i => (i, frames.Length)), progress);
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public void Group_CancellationStopsBeforeTheNextFrame()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var progress = new List<int>();
+        var frames = new[] { "missing-1.jpg", "missing-2.jpg", "missing-3.jpg" };
+
+        Assert.Throws<OperationCanceledException>(() => VideoOcrFrameGrouper.Group(frames, 190, 92,
+            (current, _) =>
+            {
+                progress.Add(current);
+                if (current == 2)
+                {
+                    cancellation.Cancel();
+                }
+            }, cancellation.Token));
+
+        Assert.Equal(new[] { 1, 2 }, progress);
+    }
 }

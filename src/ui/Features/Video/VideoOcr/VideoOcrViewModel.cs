@@ -33,6 +33,7 @@ using System.Threading.Tasks;
 using Nikse.SubtitleEdit.UiLogic.LlamaCpp;
 using Nikse.SubtitleEdit.UiLogic.Ocr.AppleVision;
 using Nikse.SubtitleEdit.UiLogic.Ocr.FixEngine;
+using Nikse.SubtitleEdit.UiLogic.Ocr.Paddle;
 using Nikse.SubtitleEdit.UiLogic.SpellCheck;
 
 namespace Nikse.SubtitleEdit.Features.Video.VideoOcr;
@@ -53,6 +54,7 @@ public partial class VideoOcrViewModel : ObservableObject
     [ObservableProperty] private bool _doFixOcrErrors;
     [ObservableProperty] private ObservableCollection<OcrLanguage2> _paddleLanguages;
     [ObservableProperty] private OcrLanguage2? _selectedPaddleLanguage;
+    [ObservableProperty] private bool _paddleUseTextlineOrientation;
     [ObservableProperty] private ObservableCollection<OcrLanguage2> _appleVisionLanguages;
     [ObservableProperty] private OcrLanguage2? _selectedAppleVisionLanguage;
     [ObservableProperty] private string _ollamaUrl;
@@ -79,6 +81,7 @@ public partial class VideoOcrViewModel : ObservableObject
     [ObservableProperty] private int _maxGapMs;
     [ObservableProperty] private int _minDurationMs;
     [ObservableProperty] private bool _addAssaPositionTag;
+    [ObservableProperty] private bool _preserveOcrTextPositions = true;
 
     // Parts of the video to scan, e.g. "16:00-32:00; 36:00-41:00" - empty is the whole
     // video (#16334). Not saved: ranges belong to one video.
@@ -705,6 +708,8 @@ public partial class VideoOcrViewModel : ObservableObject
         IsRunning = true;
         ProgressText = Se.Language.Video.VideoOcr.TestOcrRunning;
         TestOcrResult = string.Empty;
+        var testPositionSeconds = PreviewPositionSeconds;
+        BeginScanReport("test_frame");
 
         // Its own scratch folder, not the shared temp root: OcrGroups derives the masked-copy
         // folder from the frame's directory, so a brightness minimum wrote full-resolution
@@ -714,26 +719,33 @@ public partial class VideoOcrViewModel : ObservableObject
         var frameFileName = Path.Combine(testFolder, "frame.jpg");
         try
         {
-            await ExtractSingleFrame(frameFileName, PreviewPositionSeconds, cancellationToken);
+            await ExtractSingleFrame(frameFileName, testPositionSeconds, cancellationToken);
             if (!File.Exists(frameFileName) || new FileInfo(frameFileName).Length == 0)
             {
                 throw new Exception("Could not extract the current frame - see log for the ffmpeg command line.");
             }
 
-            var group = new VideoOcrFrameGroup { RepresentativeFileName = frameFileName };
+            var group = new VideoOcrFrameGroup
+            {
+                RepresentativeFileName = frameFileName,
+                OffsetMs = testPositionSeconds * 1000.0,
+            };
             await OcrGroups(new List<VideoOcrFrameGroup> { group }, () => { }, _ => { }, cancellationToken);
 
             ProgressText = string.IsNullOrWhiteSpace(group.Text)
                 ? Se.Language.Video.VideoOcr.TestOcrNoTextFound
                 : string.Format(Se.Language.Video.VideoOcr.TestOcrResultX, group.Text.ReplaceLineEndings(" | "));
             TestOcrResult = ProgressText;
+            FinishScanReport("completed");
         }
         catch (OperationCanceledException)
         {
+            FinishScanReport("cancelled");
             ProgressText = string.Empty;
         }
         catch (Exception exception)
         {
+            FinishScanReport("failed", exception.Message);
             Se.LogError(exception, "Video OCR: test on current frame failed");
             ProgressText = string.Empty;
 
@@ -839,6 +851,7 @@ public partial class VideoOcrViewModel : ObservableObject
         ProgressValue = 0;
         var keptLines = KeepExistingLines ? Lines.ToList() : new List<VideoOcrLineItem>();
         Lines.Clear();
+        BeginScanReport("scan");
 
         var framesFolder = Path.Combine(Path.GetTempPath(), "se_video_ocr_" + Guid.NewGuid());
         Directory.CreateDirectory(framesFolder);
@@ -867,11 +880,42 @@ public partial class VideoOcrViewModel : ObservableObject
                 throw new Exception("No frames were extracted from the video - see log for the ffmpeg command line.");
             }
 
+            _scanReport?.WriteGroups("coarse", rangeScans.SelectMany(scan => scan.Groups), FramesPerSecond);
+
             InitializeOcrFixEngine(contextSubtitle: null);
 
-            // One OCR pass over every range, so engines with a start-up cost (Paddle, llama.cpp)
-            // start once.
+            // Read coarse representatives from every range in one batch. Paddle's boxes
+            // then guide a second comparison of the sampled frames, with new OCR reads
+            // only where the text region changes.
+            _ocrStoppedEarlyError = string.Empty;
             await RunOcr(rangeScans.SelectMany(p => p.Groups).ToList(), cancellationToken);
+
+            if (IsPaddleEngine && string.IsNullOrEmpty(_ocrStoppedEarlyError))
+            {
+                var lastRegionUpdate = 0L;
+                await VideoOcrRegionGrouper.RefineAsync(
+                    rangeScans.Select(scan => scan.Groups).ToList(),
+                    BrightnessMinimum,
+                    Se.Settings.Video.VideoOcr.ImageSimilarityPercent,
+                    (groups, ct) => RunOcr(groups, ct, showPreview: false),
+                    (current, total) =>
+                    {
+                        var now = Environment.TickCount64;
+                        if (now - lastRegionUpdate > 200 || current == total)
+                        {
+                            lastRegionUpdate = now;
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                ProgressText = string.Format(Se.Language.Video.VideoOcr.AnalyzingFramesXY, current, total);
+                                ProgressValue = total == 0 ? 0 : current * 100.0 / total;
+                            });
+                        }
+                    },
+                    cancellationToken,
+                    minNewRegionConfidencePercent: 75);
+            }
+
+            _scanReport?.WriteGroups("validated", rangeScans.SelectMany(scan => scan.Groups), FramesPerSecond);
 
             var mergedLines = new List<VideoOcrLineBuilder.OcrLine>();
             var refineDone = 0;
@@ -880,7 +924,12 @@ public partial class VideoOcrViewModel : ObservableObject
             foreach (var rangeScan in rangeScans)
             {
                 // Built per range: a line must not merge across a skipped part of the video.
-                var rangeLines = VideoOcrLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs);
+                // Text in another box may change every frame while the dialogue stays
+                // visible. Establish each region's continuity BEFORE the duration filter.
+                var rangeLines = IsPaddleEngine && PreserveOcrTextPositions
+                    ? VideoOcrPositionedLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs)
+                    : VideoOcrLineBuilder.Build(rangeScan.Groups, FramesPerSecond, TextSimilarityPercent, MaxGapMs, MinDurationMs);
+                _scanReport?.WriteLines("before_timing", rangeLines, FramesPerSecond);
                 refineTotal += rangeLines.Count;
                 var refineBefore = refineDone;
                 await VideoOcrTimingRefiner.RefineAsync(
@@ -895,6 +944,7 @@ public partial class VideoOcrViewModel : ObservableObject
                         BrightnessMinimum = BrightnessMinimum,
                         ImageSimilarityPercent = Se.Settings.Video.VideoOcr.ImageSimilarityPercent,
                         CropAndScaleFilter = GetCropAndScaleFilter(),
+                        Groups = rangeScan.Groups,
                     },
                     (current, total) =>
                     {
@@ -913,12 +963,13 @@ public partial class VideoOcrViewModel : ObservableObject
                         }
                     },
                     cancellationToken);
+                _scanReport?.WriteLines("after_timing", rangeLines, FramesPerSecond);
                 refineDone = refineBefore + rangeLines.Count;
                 mergedLines.AddRange(rangeLines);
             }
 
             var positionTag = string.Empty;
-            if (AddAssaPositionTag)
+            if (AddAssaPositionTag && !(PreserveOcrTextPositions && IsPaddleEngine))
             {
                 var relativeX = (SelectionX + SelectionWidth / 2.0) / VideoWidth;
                 var relativeY = (SelectionY + SelectionHeight / 2.0) / VideoHeight;
@@ -927,20 +978,57 @@ public partial class VideoOcrViewModel : ObservableObject
 
             Lines.Clear();
             var number = 1;
-            foreach (var line in mergedLines)
+            var positionedGroups = rangeScans.SelectMany(scan => scan.Groups).ToList();
+            var visualAnchors = new Dictionary<VideoOcrLineBuilder.OcrLine, PaddleOcrTextRegion>();
+            if (PreserveOcrTextPositions && IsPaddleEngine && VideoWidth > 0 && VideoHeight > 0)
+            {
+                var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
+                var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
+                    ? (double)SelectionWidth / maxImageWidth
+                    : 1.0;
+                visualAnchors = await Task.Run(() => VideoOcrVisualPositionStabilizer.FindStableAnchors(
+                    mergedLines, FramesPerSecond, SelectionX, SelectionY, scale, VideoWidth, VideoHeight,
+                    cancellationToken), cancellationToken);
+                if (_scanReport is { } report)
+                {
+                    foreach (var (line, anchor) in visualAnchors)
+                    {
+                        var group = line.RegionGroups?.FirstOrDefault(candidate =>
+                            candidate.OcrRegions?.Any(region => ReferenceEquals(region, anchor)) == true);
+                        report.Write("visual_position_anchor", new
+                        {
+                            line.Text,
+                            line.StartMs,
+                            line.EndMs,
+                            line.RegionTrackId,
+                            region = anchor,
+                            group = group == null ? null : report.DescribeGroup(group, FramesPerSecond),
+                        });
+                    }
+                }
+            }
+
+            var outputParts = mergedLines
+                .SelectMany(line => GetPositionedParts(line, positionedGroups, positionTag,
+                    visualAnchors.GetValueOrDefault(line)))
+                .OrderBy(part => part.StartMs)
+                .ThenBy(part => part.EndMs);
+            foreach (var part in outputParts)
             {
                 var item = new VideoOcrLineItem
                 {
                     Number = number++,
-                    StartTime = TimeSpan.FromMilliseconds(line.StartMs),
-                    EndTime = TimeSpan.FromMilliseconds(line.EndMs),
-                    Text = positionTag + line.Text,
+                    StartTime = TimeSpan.FromMilliseconds(part.StartMs),
+                    EndTime = TimeSpan.FromMilliseconds(part.EndMs),
+                    Text = part.Tag + part.Text,
                 };
                 item.PropertyChanged += LineItemPropertyChanged;
                 Lines.Add(item);
             }
 
+            ReportOutputLines("before_text_fixes");
             ApplyOcrFixes();
+            ReportOutputLines("after_text_fixes");
 
             if (keptLines.Count > 0)
             {
@@ -957,6 +1045,7 @@ public partial class VideoOcrViewModel : ObservableObject
             IsOkEnabled = Lines.Count > 0;
             ProgressValue = 0;
             ProgressText = string.Format(Se.Language.Video.VideoOcr.LinesFoundX, Lines.Count);
+            FinishScanReport(string.IsNullOrEmpty(_ocrStoppedEarlyError) ? "completed" : "stopped_early", _ocrStoppedEarlyError);
 
             if (!string.IsNullOrEmpty(_ocrStoppedEarlyError))
             {
@@ -979,6 +1068,7 @@ public partial class VideoOcrViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
+            FinishScanReport("cancelled");
             IsRunning = false;
             // Lines still holds the raw per-frame-group preview rows - the merge/filter/tag/
             // refine pipeline only rebuilds it on completion. Inserting those would produce
@@ -991,6 +1081,7 @@ public partial class VideoOcrViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            FinishScanReport("failed", exception.Message);
             Se.LogError(exception, "Video OCR failed");
 
             RestoreKeptLines(keptLines);
@@ -1171,7 +1262,68 @@ public partial class VideoOcrViewModel : ObservableObject
         }
     }
 
-    private async Task RunOcr(List<VideoOcrFrameGroup> groups, CancellationToken cancellationToken)
+    /// <summary>
+    /// Map recognized PaddleOCR polygons from the cropped/downscaled OCR frame back to
+    /// the video coordinate system. Independently positioned regions are emitted as
+    /// separate subtitle events so simultaneous on-screen labels do not share a center.
+    /// ASS tags require the user to save the resulting subtitle as .ass, not .srt.
+    /// </summary>
+    private List<VideoOcrPositionedLineFormatter.Part> GetPositionedParts(
+        VideoOcrLineBuilder.OcrLine line,
+        IReadOnlyList<VideoOcrFrameGroup> groups,
+        string fallbackTag,
+        PaddleOcrTextRegion? visualAnchor = null)
+    {
+        if (!PreserveOcrTextPositions || !IsPaddleEngine || VideoWidth <= 0 || VideoHeight <= 0)
+        {
+            return new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
+        }
+
+        var maxImageWidth = Se.Settings.Video.VideoOcr.MaxImageWidth;
+        var scale = maxImageWidth > 0 && SelectionWidth > maxImageWidth
+            ? (double)SelectionWidth / maxImageWidth
+            : 1.0;
+        if (line.RegionGroups is { Count: > 0 })
+        {
+            return VideoOcrPositionedLineFormatter.Project(line, FramesPerSecond,
+                SelectionX, SelectionY, scale, VideoWidth, VideoHeight, visualAnchor);
+        }
+
+        var candidate = groups
+            .Where(group => group.OcrRegions is { Count: > 0 } &&
+                            group.GetStartMs(FramesPerSecond) <= line.EndMs &&
+                            group.GetEndMs(FramesPerSecond) >= line.StartMs)
+            .OrderByDescending(group => VideoOcrLineBuilder.GetTextSimilarityPercent(group.Text, line.Text))
+            .ThenBy(group => Math.Abs(group.GetStartMs(FramesPerSecond) - line.StartMs))
+            .FirstOrDefault();
+
+        if (candidate?.OcrRegions is not { Count: > 0 } regions)
+        {
+            return new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
+        }
+
+        var result = new List<VideoOcrPositionedLineFormatter.Part>();
+        foreach (var region in regions)
+        {
+            var text = regions.Count == 1
+                ? line.Text
+                : VideoOcrLineBuilder.CleanOcrResult(region.Text);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                continue;
+            }
+
+            var tag = VideoOcrPositionedLineFormatter.MakePositionTag(region,
+                SelectionX, SelectionY, scale, VideoWidth, VideoHeight);
+            result.Add(new(text, tag, line.StartMs, line.EndMs));
+        }
+
+        return result.Count > 0
+            ? result
+            : new List<VideoOcrPositionedLineFormatter.Part> { new(line.Text, fallbackTag, line.StartMs, line.EndMs) };
+    }
+
+    private async Task RunOcr(List<VideoOcrFrameGroup> groups, CancellationToken cancellationToken, bool showPreview = true)
     {
         var ocrGroups = groups.Where(p => !p.IsBlank && !string.IsNullOrEmpty(p.RepresentativeFileName)).ToList();
         if (ocrGroups.Count == 0)
@@ -1192,7 +1344,7 @@ public partial class VideoOcrViewModel : ObservableObject
 
         void AddPreviewLine(VideoOcrFrameGroup group)
         {
-            if (string.IsNullOrWhiteSpace(group.Text))
+            if (!showPreview || string.IsNullOrWhiteSpace(group.Text))
             {
                 return;
             }
@@ -1217,9 +1369,25 @@ public partial class VideoOcrViewModel : ObservableObject
             ProgressText = string.Format(Se.Language.General.RunningOcrXY, 0, ocrGroups.Count);
         });
 
-        _ocrStoppedEarlyError = string.Empty;
         await OcrGroups(ocrGroups, ReportOcrProgress, AddPreviewLine, cancellationToken);
     }
+
+    // Store results before OcrBatch completes. Progress<T> posts asynchronously, which
+    // can otherwise leave the following region comparison racing unread OCR results.
+    // UI progress/preview updates already marshal themselves through the dispatcher.
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+
+    // Both the single-frame test and every scan/discovery batch call OcrGroups. Keep
+    // their Paddle policy in one place without changing subtitle-bitmap OCR defaults.
+    internal PaddleOcr CreatePaddleEngine(Action<string, object>? diagnosticObserver = null) => new()
+    {
+        MinConfidencePercent = 75,
+        UseTextlineOrientation = PaddleUseTextlineOrientation,
+        DiagnosticObserver = diagnosticObserver,
+    };
 
     /// <summary>
     /// Runs the selected OCR engine over the given frame groups, storing each result in
@@ -1228,6 +1396,13 @@ public partial class VideoOcrViewModel : ObservableObject
     private async Task OcrGroups(List<VideoOcrFrameGroup> ocrGroups, Action reportProgress, Action<VideoOcrFrameGroup> addPreviewLine, CancellationToken cancellationToken)
     {
         var engineType = SelectedEngine.EngineType;
+        var scanReport = _scanReport;
+        var reportBatch = scanReport?.NextBatch() ?? 0;
+        for (var index = 0; index < ocrGroups.Count; index++)
+        {
+            scanReport?.Write("ocr_input", new { batch = reportBatch, index, group = scanReport.DescribeGroup(ocrGroups[index], FramesPerSecond) });
+        }
+
         if (engineType is OcrEngineType.PaddleOcrStandalone or OcrEngineType.PaddleOcrPython)
         {
             var language = SelectedPaddleLanguage?.Code ?? "en";
@@ -1237,13 +1412,39 @@ public partial class VideoOcrViewModel : ObservableObject
                 mode = "mobile";
             }
 
-            var progress = new Progress<PaddleOcrBatchProgress>(p =>
+            var progress = new InlineProgress<PaddleOcrBatchProgress>(p =>
             {
                 var group = ocrGroups.ElementAtOrDefault(p.Index);
                 if (group != null)
                 {
                     group.Text = VideoOcrLineBuilder.CleanOcrResult(p.Text);
                     group.Confidence = p.Confidence;
+                    // PaddleOCR reports polygon coordinates inside the cropped/downscaled frame.
+                    // Filter the same low-confidence entries excluded from its displayed text.
+                    var boxes = VideoOcrRegionGrouper.FilterTextRegions(p.Regions, 75);
+                    if (boxes is { Count: > 0 })
+                    {
+                        group.OcrRegions = boxes;
+                        group.OcrCenterX = boxes.Average(region => region.BoundingBox.Center.X);
+                        group.OcrCenterY = boxes.Average(region => region.BoundingBox.Center.Y);
+                    }
+                    scanReport?.Write("recognition", new
+                    {
+                        batch = reportBatch,
+                        index = p.Index,
+                        rawText = p.Text,
+                        rawConfidence = p.Confidence,
+                        regions = p.Regions?.Select(region => new
+                        {
+                            region,
+                            retained = boxes.Contains(region),
+                            reason = boxes.Contains(region) ? "retained"
+                                : string.IsNullOrWhiteSpace(region.Text) ? "empty_text"
+                                : region.BoundingBox.Width <= 0 || region.BoundingBox.Height <= 0 ? "missing_geometry"
+                                : "confidence_filter",
+                        }).ToArray(),
+                        group = scanReport.DescribeGroup(group, FramesPerSecond),
+                    });
                     reportProgress();
                     addPreviewLine(group);
                 }
@@ -1264,7 +1465,9 @@ public partial class VideoOcrViewModel : ObservableObject
                     i =>
                     {
                         var source = ocrGroups[i].RepresentativeFileName;
-                        var target = Path.Combine(maskedFolder, Path.GetFileName(source));
+                        // Frame numbers restart in each selected range. A batch-wide
+                        // name prevents two ranges' img000000.jpg overwriting each other.
+                        var target = Path.Combine(maskedFolder, $"{i:000000}.jpg");
                         if (VideoOcrFrameGrouper.WriteMaskedCopy(source, target, BrightnessMinimum))
                         {
                             ocrFileNames[i] = target;
@@ -1274,17 +1477,27 @@ public partial class VideoOcrViewModel : ObservableObject
 
             // The frames are already image files on disk, so pass them by file name -
             // one batch, no per-image decode/encode, memory stays flat.
+            if (scanReport is { IncludesImages: true })
+            {
+                for (var index = 0; index < ocrGroups.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    scanReport.Write("input_images", new
+                    {
+                        batch = reportBatch,
+                        index,
+                        original = scanReport.CaptureImage(ocrGroups[index].RepresentativeFileName),
+                        engineInput = scanReport.CaptureImage(ocrFileNames[index]),
+                    });
+                }
+            }
+
             var batch = ocrGroups
                 .Select((g, i) => new PaddleOcrBatchInput { Index = i, SourceFileName = ocrFileNames[i] })
                 .ToList();
 
-            var paddleOcr = new PaddleOcr
-            {
-                // Low-confidence regions in a video frame are nearly always background
-                // clutter (scene text, logos) rather than subtitle text - same cut VideOCR
-                // applies. Only for Video OCR; the subtitle-bitmap OCR window keeps everything.
-                MinConfidencePercent = 75,
-            };
+            var paddleOcr = CreatePaddleEngine(
+                (kind, data) => scanReport?.Write(kind, new { batch = reportBatch, detail = data }));
             await paddleOcr.OcrBatch(engineType, batch, language, mode, progress, cancellationToken);
             if (!string.IsNullOrEmpty(paddleOcr.Error))
             {
@@ -1605,6 +1818,7 @@ public partial class VideoOcrViewModel : ObservableObject
     private void LoadSettings()
     {
         var settings = Se.Settings.Video.VideoOcr;
+        settings.MigrateMaxGapDefault();
         SelectedEngine = Engines.FirstOrDefault(p => p.EngineType.ToString() == settings.Engine) ?? Engines[0];
         OnSelectedEngineChanged(SelectedEngine);
         SelectedAppleVisionLanguage = AppleVisionLanguages.FirstOrDefault(p => p.Code == settings.AppleVisionLanguage)
@@ -1613,6 +1827,7 @@ public partial class VideoOcrViewModel : ObservableObject
         var paddleLanguage = PaddleOcr.NormalizeLanguageCode(settings.PaddleLanguage);
         SelectedPaddleLanguage = PaddleLanguages.FirstOrDefault(p => p.Code == paddleLanguage) ??
                                  PaddleLanguages.FirstOrDefault(p => p.Code == "en");
+        PaddleUseTextlineOrientation = settings.PaddleUseTextlineOrientation;
         OllamaUrl = settings.OllamaUrl;
         OllamaModel = settings.OllamaModel;
         OllamaLanguage = settings.OllamaLanguage;
@@ -1627,6 +1842,7 @@ public partial class VideoOcrViewModel : ObservableObject
         MaxGapMs = Math.Clamp(settings.MaxGapMs, 0, 10_000);
         MinDurationMs = Math.Clamp(settings.MinDurationMs, 0, 10_000);
         AddAssaPositionTag = settings.AddAssaPositionTag;
+        PreserveOcrTextPositions = settings.PreserveOcrTextPositions;
         DoFixOcrErrors = settings.FixOcrErrors;
         LoadDictionaries(settings.DictionaryFileName);
     }
@@ -1732,6 +1948,7 @@ public partial class VideoOcrViewModel : ObservableObject
         var settings = Se.Settings.Video.VideoOcr;
         settings.Engine = SelectedEngine.EngineType.ToString();
         settings.PaddleLanguage = SelectedPaddleLanguage?.Code ?? "en";
+        settings.PaddleUseTextlineOrientation = PaddleUseTextlineOrientation;
         settings.AppleVisionLanguage = SelectedAppleVisionLanguage?.Code ?? settings.AppleVisionLanguage;
         settings.OllamaUrl = OllamaUrl;
         settings.OllamaModel = OllamaModel;
@@ -1752,8 +1969,10 @@ public partial class VideoOcrViewModel : ObservableObject
         settings.BrightnessMinimum = BrightnessMinimum;
         settings.TextSimilarityPercent = TextSimilarityPercent;
         settings.MaxGapMs = MaxGapMs;
+        settings.MaxGapDefaultMigrationVersion = 1;
         settings.MinDurationMs = MinDurationMs;
         settings.AddAssaPositionTag = AddAssaPositionTag;
+        settings.PreserveOcrTextPositions = PreserveOcrTextPositions;
         settings.FixOcrErrors = DoFixOcrErrors;
         settings.DictionaryFileName = SelectedDictionary?.DictionaryFileName ?? string.Empty;
 
@@ -1805,6 +2024,24 @@ public partial class VideoOcrViewModel : ObservableObject
         }
 
         subtitle.Renumber();
+        if (PreserveOcrTextPositions && IsPaddleEngine)
+        {
+            // ASS explicit positions use PlayRes coordinates, not arbitrary 384x288 defaults.
+            // Match PlayRes to the original video so \\pos coordinates remain correct in 4K.
+            var style = new SsaStyle
+            {
+                FontName = "Arial",
+                FontSize = (decimal)Math.Max(20, Math.Round(VideoHeight / 40.0)),
+                Bold = true,
+                OutlineWidth = 3,
+                ShadowWidth = 0,
+            };
+            var header = string.Format(CultureInfo.InvariantCulture,
+                Nikse.SubtitleEdit.Core.SubtitleFormats.AdvancedSubStationAlpha.HeaderNoStyles,
+                "Positioned Video OCR", style.ToRawAss());
+            subtitle.Header = header.Replace("ScriptType: v4.00+",
+                $"ScriptType: v4.00+{Environment.NewLine}PlayResX: {VideoWidth}{Environment.NewLine}PlayResY: {VideoHeight}");
+        }
         ResultSubtitle = subtitle;
 
         SaveSettings();
@@ -2079,13 +2316,18 @@ public partial class VideoOcrViewModel : ObservableObject
         }
     }
 
-    partial void OnIsRunningChanged(bool value) => _sleepInhibitor.SetActive(value);
+    partial void OnIsRunningChanged(bool value)
+    {
+        _sleepInhibitor.SetActive(value);
+        SaveScanReportCommand.NotifyCanExecuteChanged();
+    }
 
     internal void OnClosing()
     {
         _previewTimer.Stop();
         _cancellationTokenSource.Cancel();
         _sleepInhibitor.Dispose();
+        _scanReport?.Dispose();
 
         try
         {

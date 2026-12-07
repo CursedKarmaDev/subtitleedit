@@ -19,23 +19,23 @@ using System.Windows.Input;
 namespace Nikse.SubtitleEdit.Features.Video.RemuxVideo;
 
 /// <summary>
-/// Remux, in the editor look (see <see cref="EditorChrome"/>): the audio and subtitle lists on the
-/// left, the input video and the output file on the right; progress and Remux at the bottom.
+/// Remux, in the editor look (see <see cref="EditorChrome"/>): a video preview on the left,
+/// collapsible track, style and output sections on the right; progress and Remux at the bottom.
 /// </summary>
 public class RemuxVideoWindow : Window
 {
     private Button? _buttonBrowseVideo;
 
-    private const double LabelWidth = 96;
+    private const double LabelWidth = 145;
 
     public RemuxVideoWindow(RemuxVideoViewModel vm)
     {
         UiUtil.InitializeWindow(this, GetType().Name);
         Title = Se.Language.Video.RemuxVideoTitle;
         CanResize = true;
-        Width = 920;
-        Height = 660;
-        MinWidth = 740;
+        Width = 1280;
+        Height = 820;
+        MinWidth = 960;
         MinHeight = 500;
         Background = EditorChrome.WindowBrush;
         EditorChrome.AddEditorStyles(Styles);
@@ -44,17 +44,11 @@ public class RemuxVideoWindow : Window
         vm.Window = this;
         DataContext = vm;
 
-        // The settings column scrolls on its own and the lists give up height first, so the
-        // progress bar and the button bar stay reachable on a short screen.
-        var settingsScroller = new ScrollViewer
-        {
-            Content = MakeSettingsPanel(vm),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        };
+        // OCR-like workspace: a large persistent video-frame preview on the left,
+        // collapsible track/style/output settings on the right, and an always-visible action bar.
         var right = new Border
         {
-            Child = settingsScroller,
+            Child = MakeSettingsPanel(vm),
             Background = EditorChrome.PanelBrush,
             BorderBrush = EditorChrome.LineBrush,
             BorderThickness = new Thickness(1, 0, 0, 0),
@@ -64,11 +58,11 @@ public class RemuxVideoWindow : Window
         {
             ColumnDefinitions =
             {
-                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
-                new ColumnDefinition(new GridLength(320)),
+                new ColumnDefinition(new GridLength(3, GridUnitType.Star)),
+                new ColumnDefinition(new GridLength(2, GridUnitType.Star)) { MinWidth = 420 },
             },
         };
-        content.Add(MakeListsPanel(vm), 0, 0);
+        content.Add(MakeVideoPreviewPanel(vm), 0, 0);
         content.Add(right, 0, 1);
 
         var root = new Grid
@@ -208,6 +202,113 @@ public class RemuxVideoWindow : Window
         return grid;
     }
 
+    private static Control MakeVideoPreviewPanel(RemuxVideoViewModel vm)
+    {
+        var image = new Image
+        {
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        image.Bind(Image.SourceProperty, new Binding(nameof(vm.StylePreviewImage)));
+        var frame = new Border
+        {
+            Child = image,
+            Background = Brushes.Black,
+            CornerRadius = new CornerRadius(8),
+            MinHeight = 250,
+        };
+        var hint = EditorChrome.MakeBoundHint(nameof(vm.StylePreviewMessage));
+        hint.TextWrapping = TextWrapping.Wrap;
+
+        // Match the Video OCR timeline: drag the slider to seek, with a precise
+        // h:mm:ss readout and a preview refreshed after a short debounce.
+        var timeline = new Slider
+        {
+            Minimum = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        timeline.Bind(Slider.MaximumProperty,
+            new Binding(nameof(vm.StylePreviewDurationSeconds)) { Source = vm });
+        timeline.Bind(Slider.ValueProperty,
+            new Binding(nameof(vm.StylePreviewPositionSeconds)) { Source = vm, Mode = BindingMode.TwoWay });
+        // Unlike the OCR readout, this is editable: Enter or losing focus seeks to
+        // seconds or h:mm:ss while keeping the slider as the source of playback position.
+        var timeInput = new TextBox
+        {
+            Width = 108,
+            MinWidth = 108,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            PlaceholderText = "seconds / h:mm:ss",
+        };
+        AutomationProperties.SetName(timeInput, "Preview position");
+        ToolTip.SetTip(timeInput, "Enter seconds (70 = 0:01:10), mm:ss or h:mm:ss. Press Enter to seek.");
+        timeInput.Bind(TextBox.TextProperty,
+            new Binding(nameof(vm.StylePreviewPositionText)) { Source = vm, Mode = BindingMode.OneWay });
+        void CommitTime()
+        {
+            vm.TrySetPreviewPositionFromText(timeInput.Text);
+            // Reapply normalized h:mm:ss on success and restore the previous value on failure.
+            timeInput.SetCurrentValue(TextBox.TextProperty, vm.StylePreviewPositionText);
+        }
+        timeInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                CommitTime();
+                e.Handled = true;
+            }
+        };
+        timeInput.LostFocus += (_, _) => CommitTime();
+
+        var controls = new Grid
+        {
+            ColumnSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+                new ColumnDefinition(GridLength.Auto),
+            },
+        };
+        controls.Add(new TextBlock { Text = "Preview position", VerticalAlignment = VerticalAlignment.Center }, 0, 0);
+        controls.Add(timeline, 0, 1);
+        controls.Add(timeInput, 0, 2);
+
+        var refresh = UiUtil.MakeButton("Preview current frame", vm.RefreshSubtitleStylePreviewCommand);
+        refresh.Bind(Button.IsEnabledProperty, NotRemuxing(vm));
+        var activeSubtitle = EditorChrome.MakeBoundHint(nameof(vm.StylePreviewActiveText));
+        activeSubtitle.TextWrapping = TextWrapping.Wrap;
+        var panel = new Grid
+        {
+            Margin = new Thickness(14),
+            RowDefinitions =
+            {
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(new GridLength(1, GridUnitType.Star)),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+            },
+        };
+        panel.Add(new TextBlock
+        {
+            Text = "VIDEO PREVIEW",
+            FontWeight = FontWeight.SemiBold,
+            Margin = new Thickness(0, 0, 0, 10),
+        }, 0);
+        panel.Add(frame, 1);
+        panel.Add(controls, 2);
+        panel.Add(refresh, 3);
+        panel.Add(activeSubtitle, 4);
+        panel.Add(hint, 5);
+        return panel;
+    }
+
     private Control MakeSettingsPanel(RemuxVideoViewModel vm)
     {
         var l = Se.Language.Video;
@@ -288,18 +389,96 @@ public class RemuxVideoWindow : Window
         captionOffsetRows.Children.Add(captionOffsetHint);
         captionOffsetRows.Bind(Visual.IsVisibleProperty, new Binding(nameof(vm.IsCaptionOffsetVisible)));
 
-        var outputRows = new StackPanel { Spacing = 8 };
+        var includeAudioSwitch = EditorChrome.MakeSwitch(nameof(vm.IncludeAudioInVideo),
+            "Include selected audio in video");
+        includeAudioSwitch.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+        var separateAudioSwitch = EditorChrome.MakeSwitch(nameof(vm.ExportAudioSeparately),
+            "Export selected audio as separate .mka");
+        separateAudioSwitch.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+
+        var styleEnabled = EditorChrome.MakeSwitch(nameof(vm.ApplySubtitleStyle), "Customize embedded ASS subtitles");
+        styleEnabled.Bind(ToggleSwitch.IsEnabledProperty, NotRemuxing(vm));
+
+        var fontBox = UiUtil.MakeTextBox(double.NaN, vm, nameof(vm.StyleFont));
+        fontBox.MinWidth = 160;
+        fontBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var fontSizeBox = UiUtil.MakeNumericUpDownInt(1, int.MaxValue, 42, 190, vm, nameof(vm.StyleFontSize));
+        var outlineBox = UiUtil.MakeNumericUpDownInt(0, int.MaxValue, 3, 190, vm, nameof(vm.StyleOutline));
+        var offsetBox = UiUtil.MakeNumericUpDownInt(int.MinValue, int.MaxValue, 0, 190, vm, nameof(vm.StyleVerticalOffset));
+        fontSizeBox.MinWidth = 160;
+        outlineBox.MinWidth = 160;
+        offsetBox.MinWidth = 160;
+        var boldSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleBold), "Bold");
+        var italicSwitch = EditorChrome.MakeSwitch(nameof(vm.StyleItalic), "Italic");
+        var stylePanel = new StackPanel { Spacing = 8 };
+        stylePanel.Children.Add(Row("Font", fontBox));
+        stylePanel.Children.Add(Row("Font size (px)", fontSizeBox));
+        stylePanel.Children.Add(Row("Outline (px)", outlineBox));
+        stylePanel.Children.Add(Row("Height / Y (px)", offsetBox));
+        stylePanel.Children.Add(EditorChrome.MakeSwitchRow(boldSwitch, "Bold"));
+        stylePanel.Children.Add(EditorChrome.MakeSwitchRow(italicSwitch, "Italic"));
+        stylePanel.Children.Add(new TextBlock
+        {
+            Text = "Styles affect the selected ASS/SRT track in MKV only. Video and audio remain unmodified.",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.65,
+        });
+
+        var outputRows = new StackPanel { Spacing = 10 };
         outputRows.Children.Add(Row(Caption(l.RemuxVideoOutputFormat), comboBoxFormat));
+        outputRows.Children.Add(EditorChrome.MakeSwitchRow(includeAudioSwitch, "Include selected audio in video"));
+        outputRows.Children.Add(EditorChrome.MakeSwitchRow(separateAudioSwitch, "Export selected audio as separate .mka"));
         outputRows.Children.Add(subtitlesAsRow);
         outputRows.Children.Add(captionsHint);
         outputRows.Children.Add(captionOffsetRows);
         outputRows.Children.Add(PathRow(textBoxOutput, buttonBrowseOutput));
         outputRows.Children.Add(fastStartRow);
 
-        var panel = new StackPanel();
-        panel.Children.Add(EditorChrome.MakeEditorSection(Caption(l.RemuxVideoInputVideo), videoRows, first: true));
-        panel.Children.Add(EditorChrome.MakeEditorSection(Caption(l.RemuxVideoOutputFile), outputRows));
-        return panel;
+        var styleRows = new StackPanel { Spacing = 12 };
+        styleRows.Children.Add(EditorChrome.MakeSwitchRow(styleEnabled, "Apply these settings to the exported ASS track"));
+        styleRows.Children.Add(stylePanel);
+
+        var sourceRows = new StackPanel { Spacing = 10 };
+        sourceRows.Children.Add(EditorChrome.MakeEditorSection(Caption(l.RemuxVideoInputVideo), videoRows, first: true));
+
+        static Expander Section(string title, Control content) => new()
+        {
+            Header = title,
+            IsExpanded = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = content,
+        };
+
+        var sections = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                Section("Tracks", MakeListsPanel(vm)),
+                Section("Style", new Border { Padding = new Thickness(14), Child = styleRows }),
+                Section("Output", new Border
+                {
+                    Padding = new Thickness(14),
+                    Child = new StackPanel
+                    {
+                        Spacing = 14,
+                        Children =
+                        {
+                            sourceRows,
+                            EditorChrome.MakeEditorSection(Caption(l.RemuxVideoOutputFile), outputRows),
+                        },
+                    },
+                }),
+            },
+        };
+        return new ScrollViewer
+        {
+            Content = sections,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(10),
+        };
     }
 
     private static Grid MakeListsPanel(RemuxVideoViewModel vm)
@@ -371,8 +550,8 @@ public class RemuxVideoWindow : Window
         {
             RowDefinitions =
             {
-                new RowDefinition(new GridLength(1, GridUnitType.Star)),
-                new RowDefinition(new GridLength(1, GridUnitType.Star)),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
             },
         };
         grid.Add(panelAudio, 0);
@@ -405,6 +584,7 @@ public class RemuxVideoWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             MinHeight = 70,
+            MaxHeight = 180,
             ItemTemplate = new FuncDataTemplate<RemuxFileItem>((_, _) =>
             {
                 var icon = new Optris.Icons.Avalonia.Icon

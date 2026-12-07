@@ -1,4 +1,5 @@
 using Nikse.SubtitleEdit.Logic.Media;
+using Nikse.SubtitleEdit.UiLogic.Ocr.Paddle;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -40,6 +41,9 @@ public static class VideoOcrTimingRefiner
         public int BrightnessMinimum { get; init; }
         public int ImageSimilarityPercent { get; init; }
 
+        /// <summary>Recognized groups provide text-box geometry for each coarse boundary frame.</summary>
+        public IReadOnlyList<VideoOcrFrameGroup> Groups { get; init; } = Array.Empty<VideoOcrFrameGroup>();
+
         /// <summary>The crop/scale part of the extraction filter, identical to the scan's.</summary>
         public string CropAndScaleFilter { get; init; } = string.Empty;
     }
@@ -62,56 +66,102 @@ public static class VideoOcrTimingRefiner
             MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2),
         };
 
-        await Parallel.ForEachAsync(lines, options, async (line, ct) =>
+        var refinements = new LineRefinement[lines.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, lines.Count), options, async (index, ct) =>
         {
-            await RefineLineAsync(line, context, ct);
+            refinements[index] = await RefineLineAsync(lines[index], context, ct);
             progress?.Invoke(Interlocked.Increment(ref done), lines.Count);
         });
 
-        // Refining both sides of a shared boundary independently can create a small
-        // overlap; the earlier line's (usually better-anchored) end wins.
-        for (var i = 1; i < lines.Count; i++)
+        ReconcileOverlaps(lines, refinements);
+    }
+
+    internal readonly record struct LineRefinement(
+        double OriginalStartMs, double OriginalEndMs, bool HasStartTransition, bool HasEndTransition);
+
+    internal static void ReconcileOverlaps(IReadOnlyList<VideoOcrLineBuilder.OcrLine> lines,
+        IReadOnlyList<LineRefinement> refinements)
+    {
+        // Text in different regions may overlap independently. Find the preceding line
+        // on the same track even when other regions are interleaved in the output list.
+        // A null track ID keeps the legacy whole-frame lines together.
+        foreach (var track in Enumerable.Range(0, lines.Count).GroupBy(index => lines[index].RegionTrackId))
         {
-            if (lines[i].StartMs < lines[i - 1].EndMs)
+            var indices = track.ToArray();
+            for (var i = 1; i < indices.Length; i++)
             {
-                lines[i].StartMs = lines[i - 1].EndMs;
+                var previousIndex = indices[i - 1];
+                var currentIndex = indices[i];
+                var previous = lines[previousIndex];
+                var current = lines[currentIndex];
+                // Only reconcile overlap introduced by refinement. Existing overlap
+                // is not evidence that either original boundary is wrong.
+                if (current.StartMs >= previous.EndMs ||
+                    refinements[currentIndex].OriginalStartMs < refinements[previousIndex].OriginalEndMs)
+                {
+                    continue;
+                }
+
+                if (refinements[currentIndex].HasStartTransition && !refinements[previousIndex].HasEndTransition &&
+                    current.StartMs > previous.StartMs && current.StartMs < current.EndMs)
+                {
+                    // A measured appearance must not be delayed to an unconfirmed coarse
+                    // end. The previous subtitle gives way at that observed transition.
+                    previous.EndMs = current.StartMs;
+                }
+                else if (previous.EndMs < current.EndMs)
+                {
+                    // Keep the existing precedence when both boundaries have evidence (or
+                    // both are ambiguous), but never erase a line with a non-positive duration.
+                    current.StartMs = previous.EndMs;
+                }
             }
         }
     }
 
-    private static async Task RefineLineAsync(VideoOcrLineBuilder.OcrLine line, Context context, CancellationToken cancellationToken)
+    private static async Task<LineRefinement> RefineLineAsync(VideoOcrLineBuilder.OcrLine line, Context context, CancellationToken cancellationToken)
     {
         var coarseStepMs = 1000.0 / context.CoarseFps;
+        var originalStartMs = line.StartMs;
+        var originalEndMs = line.EndMs;
+        var hasStartTransition = false;
+        var hasEndTransition = false;
 
         // Start: the subtitle was first seen on the coarse frame at StartMs, so the true
         // appearance lies within the coarse step before it.
-        var startReference = LoadCoarseMask(context, (int)Math.Round((line.StartMs - context.OffsetMs) * context.CoarseFps / 1000.0));
+        var startReference = LoadCoarseMask(context,
+            (int)Math.Round((originalStartMs - context.OffsetMs) * context.CoarseFps / 1000.0), line.RegionGroups);
         if (startReference != null)
         {
             var windowStart = Math.Max(0, line.StartMs - coarseStepMs);
             var frames = await ExtractWindowAsync(context, windowStart, line.StartMs - windowStart + 60, cancellationToken);
-            var refined = PickTransition(GetSimilarities(frames, startReference, context), findStart: true, FallbackStepMs);
+            var refined = FindTransition(GetSimilarities(frames, startReference, context), findStart: true, FallbackStepMs);
             CleanUp(frames);
-            if (refined.HasValue && refined.Value < line.StartMs)
+            if (refined.HasValue && refined.Value.TimeMs <= line.StartMs)
             {
-                line.StartMs = refined.Value;
+                line.StartMs = refined.Value.TimeMs;
+                hasStartTransition = refined.Value.IsObserved;
             }
         }
 
         // End: the subtitle was last seen on the coarse frame before EndMs, so the true
         // disappearance lies within the final coarse step.
-        var endReference = LoadCoarseMask(context, (int)Math.Round((line.EndMs - context.OffsetMs) * context.CoarseFps / 1000.0) - 1);
+        var endReference = LoadCoarseMask(context,
+            (int)Math.Round((originalEndMs - context.OffsetMs) * context.CoarseFps / 1000.0) - 1, line.RegionGroups);
         if (endReference != null)
         {
             var windowStart = Math.Max(0, line.EndMs - coarseStepMs);
             var frames = await ExtractWindowAsync(context, windowStart, line.EndMs - windowStart + 60, cancellationToken);
-            var refined = PickTransition(GetSimilarities(frames, endReference, context), findStart: false, FallbackStepMs);
+            var refined = FindTransition(GetSimilarities(frames, endReference, context), findStart: false, FallbackStepMs);
             CleanUp(frames);
-            if (refined.HasValue && refined.Value < line.EndMs && refined.Value > line.StartMs)
+            if (refined.HasValue && refined.Value.TimeMs <= line.EndMs && refined.Value.TimeMs > line.StartMs)
             {
-                line.EndMs = refined.Value;
+                line.EndMs = refined.Value.TimeMs;
+                hasEndTransition = refined.Value.IsObserved;
             }
         }
+
+        return new LineRefinement(originalStartMs, originalEndMs, hasStartTransition, hasEndTransition);
     }
 
     /// <summary>
@@ -123,13 +173,22 @@ public static class VideoOcrTimingRefiner
     /// </summary>
     internal static double? PickTransition(IReadOnlyList<(double TimeMs, bool IsSimilar)> frames, bool findStart, double fallbackStepMs)
     {
+        return FindTransition(frames, findStart, fallbackStepMs)?.TimeMs;
+    }
+
+    internal readonly record struct Transition(double TimeMs, bool IsObserved);
+
+    internal static Transition? FindTransition(IReadOnlyList<(double TimeMs, bool IsSimilar)> frames, bool findStart, double fallbackStepMs)
+    {
         if (findStart)
         {
-            foreach (var frame in frames)
+            for (var i = 0; i < frames.Count; i++)
             {
-                if (frame.IsSimilar)
+                if (frames[i].IsSimilar)
                 {
-                    return frame.TimeMs;
+                    // Matching at the window's edge is only a bound: no appearance was
+                    // observed unless a non-matching frame came before it.
+                    return new Transition(frames[i].TimeMs, i > 0);
                 }
             }
 
@@ -140,33 +199,60 @@ public static class VideoOcrTimingRefiner
         {
             if (frames[i].IsSimilar)
             {
-                return i + 1 < frames.Count ? frames[i + 1].TimeMs : frames[i].TimeMs + fallbackStepMs;
+                return i + 1 < frames.Count
+                    ? new Transition(frames[i + 1].TimeMs, true)
+                    : new Transition(frames[i].TimeMs + fallbackStepMs, false);
             }
         }
 
         return null;
     }
 
-    private static List<(double TimeMs, bool IsSimilar)> GetSimilarities(
-        List<(string FileName, double TimeMs)> frames, byte[] reference, Context context)
+    internal sealed record ReferenceMask(byte[]? FullFrameMask,
+        IReadOnlyList<PaddleOcrTextRegion>? Regions, byte[][]? RegionMasks);
+
+    internal static List<(double TimeMs, bool IsSimilar)> GetSimilarities(
+        List<(string FileName, double TimeMs)> frames, ReferenceMask reference, Context context)
     {
         var result = new List<(double, bool)>(frames.Count);
         foreach (var frame in frames)
         {
+            if (reference.RegionMasks != null && reference.Regions != null)
+            {
+                var regionMasks = VideoOcrRegionGrouper.CreateMasks(frame.FileName, reference.Regions, context.BrightnessMinimum);
+                if (regionMasks != null)
+                {
+                    var regionsSimilar = VideoOcrRegionGrouper.GetSimilarityPercent(reference.RegionMasks,
+                        regionMasks, context.BrightnessMinimum) >= context.ImageSimilarityPercent;
+                    result.Add((frame.TimeMs, regionsSimilar));
+                    continue;
+                }
+            }
+
+            // Engines without region boxes, or unreadable region crops, retain the
+            // original whole-frame comparison as a fallback.
             var mask = VideoOcrFrameGrouper.MakeThumbnail(frame.FileName, context.BrightnessMinimum);
-            var similar = mask != null &&
-                          mask.Length == reference.Length &&
+            var fullFrameReference = reference.FullFrameMask;
+            if (mask == null || fullFrameReference == null)
+            {
+                // A failed decode supplies no evidence that the text appeared or
+                // disappeared. Only comparable images participate in transitions.
+                continue;
+            }
+
+            var similar = mask.Length == fullFrameReference.Length &&
                           (context.BrightnessMinimum > 0
                               ? !VideoOcrFrameGrouper.IsBlank(mask) &&
-                                VideoOcrFrameGrouper.GetMaskSimilarityPercent(reference, mask) >= context.ImageSimilarityPercent
-                              : VideoOcrFrameGrouper.GetSimilarityPercent(reference, mask) >= context.ImageSimilarityPercent);
+                                VideoOcrFrameGrouper.GetMaskSimilarityPercent(fullFrameReference, mask) >= context.ImageSimilarityPercent
+                              : VideoOcrFrameGrouper.GetSimilarityPercent(fullFrameReference, mask) >= context.ImageSimilarityPercent);
             result.Add((frame.TimeMs, similar));
         }
 
         return result;
     }
 
-    private static byte[]? LoadCoarseMask(Context context, int frameIndex)
+    internal static ReferenceMask? LoadCoarseMask(Context context, int frameIndex,
+        IReadOnlyList<VideoOcrFrameGroup>? groupsOverride = null)
     {
         if (frameIndex < 0)
         {
@@ -179,13 +265,34 @@ public static class VideoOcrTimingRefiner
             return null;
         }
 
-        var mask = VideoOcrFrameGrouper.MakeThumbnail(fileName, context.BrightnessMinimum);
-        if (mask == null || (context.BrightnessMinimum > 0 && VideoOcrFrameGrouper.IsBlank(mask)))
+        var regions = (groupsOverride ?? context.Groups).FirstOrDefault(group => frameIndex >= group.StartFrame &&
+            frameIndex <= group.EndFrame && group.OcrRegions is { Count: > 0 })?.OcrRegions;
+        var regionMasks = regions != null
+            ? VideoOcrRegionGrouper.CreateMasks(fileName, regions, context.BrightnessMinimum)
+            : null;
+        if (regionMasks != null && context.BrightnessMinimum > 0 &&
+            regionMasks.All(VideoOcrFrameGrouper.IsBlank))
         {
-            return null;
+            regionMasks = null;
         }
 
-        return mask;
+        if (groupsOverride != null)
+        {
+            // Independent region tracks must never borrow a timing signal from a HUD
+            // or another subtitle elsewhere in the image. Without a readable, non-empty
+            // reference for this region, retain its coarse boundary instead.
+            return regionMasks == null || regionMasks.All(region => region.All(pixel => pixel == 0))
+                ? null
+                : new ReferenceMask(null, regions, regionMasks);
+        }
+
+        var mask = VideoOcrFrameGrouper.MakeThumbnail(fileName, context.BrightnessMinimum);
+        if (mask != null && context.BrightnessMinimum > 0 && VideoOcrFrameGrouper.IsBlank(mask))
+        {
+            mask = null;
+        }
+
+        return mask == null && regionMasks == null ? null : new ReferenceMask(mask, regions, regionMasks);
     }
 
     /// <summary>

@@ -1,0 +1,79 @@
+name: Build Windows x64 (OCR fork)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/video-ocr-preserve-positions
+    paths:
+      - 'src/**'
+      - '.github/workflows/build-windows-ocr-fork.yml'
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ocr-fork-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout fork branch / PR
+        uses: actions/checkout@v4
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore .NET dependencies
+        run: dotnet restore src/ui/UI.csproj -r win-x64
+
+      - name: Compile Windows UI
+        run: dotnet build src/ui/UI.csproj -c Release -r win-x64 --no-restore
+
+      - name: Publish portable Windows x64 application
+        shell: pwsh
+        run: |
+          dotnet publish src/ui/UI.csproj -c Release -r win-x64 --self-contained true --no-restore `
+            -p:PublishSingleFile=true `
+            -p:DebugSymbols=false `
+            -p:DebugType=none `
+            -o "./publish/windows-x64"
+
+      - name: Download official Windows libmpv dependency
+        shell: pwsh
+        run: |
+          $url = "https://github.com/SubtitleEdit/support-files/releases/download/libmpv-2026-08-14b/libmpv2-win64.zip"
+          Invoke-WebRequest -Uri $url -OutFile "libmpv2-win64.zip"
+          Expand-Archive -Path "libmpv2-win64.zip" -DestinationPath "libmpv-temp"
+          Copy-Item "libmpv-temp/*" "./publish/windows-x64/" -Recurse -Force
+          Get-ChildItem "./publish/windows-x64" -Filter "*.pdb" -Recurse -File | Remove-Item -Force
+          Remove-Item "./publish/windows-x64/libse.xml" -ErrorAction SilentlyContinue
+
+      - name: Verify executable exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path "./publish/windows-x64/SubtitleEdit.exe")) {
+            throw "Missing SubtitleEdit.exe after publish"
+          }
+          Get-ChildItem "./publish/windows-x64" | Select-Object Name, Length
+
+      - name: Record fork build information
+        shell: pwsh
+        run: |
+          "CK OCR Fork v0.2.8" | Set-Content "./publish/windows-x64/FORK_VERSION.txt"
+          "GitHub Actions run: ${{ github.run_number }}" | Add-Content "./publish/windows-x64/FORK_VERSION.txt"
+          "Commit: ${{ github.sha }}" | Add-Content "./publish/windows-x64/FORK_VERSION.txt"
+
+      - name: Upload Windows zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SubtitleEdit-CK-OCR-v0.2.8-Windows-x64-${{ github.run_number }}
+          path: ./publish/windows-x64/
+          if-no-files-found: error
+          retention-days: 14

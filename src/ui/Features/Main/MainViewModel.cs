@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
+using Avalonia.Platform.Storage;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -5214,6 +5215,73 @@ public partial class MainViewModel :
         else if (savedOriginal)
         {
             ShowStatus(string.Format(Se.Language.General.SavedChangesToX, _subtitleFileNameOriginal));
+        }
+    }
+
+    /// <summary>
+    /// Export the currently edited subtitle as ASS without changing its open format.
+    /// ASS styles and OCR position overrides are preserved when already present.
+    /// </summary>
+    [RelayCommand]
+    private async Task ExportCurrentAss()
+    {
+        if (Window == null)
+        {
+            return;
+        }
+
+        if (IsEmpty)
+        {
+            ShowSubtitleNotLoadedMessage();
+            return;
+        }
+
+        var suggestion = !string.IsNullOrWhiteSpace(_subtitleFileName)
+            ? Path.GetFileNameWithoutExtension(_subtitleFileName) + ".ass"
+            : !string.IsNullOrWhiteSpace(_videoFileName)
+                ? Path.GetFileNameWithoutExtension(_videoFileName) + ".ass"
+                : "subtitles.ass";
+
+        var picked = await Nikse.SubtitleEdit.Logic.Media.NativePickers.SaveFilePickerAsync(
+            Window,
+            new Avalonia.Platform.Storage.FilePickerSaveOptions
+            {
+                Title = "Export subtitles as ASS",
+                SuggestedFileName = suggestion,
+                DefaultExtension = "ass",
+                FileTypeChoices = new[]
+                {
+                    new Avalonia.Platform.Storage.FilePickerFileType("Advanced SubStation Alpha")
+                    {
+                        Patterns = new[] { "*.ass" },
+                    },
+                },
+            });
+
+        var fileName = picked?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return;
+        }
+
+        if (!string.Equals(Path.GetExtension(fileName), ".ass", StringComparison.OrdinalIgnoreCase))
+        {
+            fileName += ".ass";
+        }
+
+        // Export a snapshot; do not mutate the loaded subtitle/format or its file path.
+        var subtitle = GetUpdateSubtitle();
+        var ass = new AdvancedSubStationAlpha();
+        var output = ass.ToText(subtitle, "Subtitle Edit export");
+        try
+        {
+            await File.WriteAllTextAsync(fileName, output, new System.Text.UTF8Encoding(false));
+            ShowStatus("ASS exported: " + fileName);
+        }
+        catch (Exception exception)
+        {
+            await MessageBox.Show(Window, Se.Language.General.Error, exception.Message,
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -38077,8 +38145,8 @@ public partial class MainViewModel :
 
         // #15300: no file names in the title bar while recording/screenshotting.
         text = UiUtil.HideFileNames
-            ? Se.Language.Title + " " + Se.Version
-            : text + " - " + Se.Language.Title + " " + Se.Version;
+            ? Se.Language.Title + " " + Se.Version + " | " + Se.ForkVersion
+            : text + " - " + Se.Language.Title + " " + Se.Version + " | " + Se.ForkVersion;
         var isDirty = _changeSubtitleHash != mainHash;
         if (OperatingSystem.IsMacOS())
         {

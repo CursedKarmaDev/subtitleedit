@@ -691,11 +691,6 @@ public static class InitMenu
             },
             new MenuItem
             {
-                Header = Se.Language.Video.RemuxVideoDotDotDot,
-                Command = vm.ShowVideoRemuxVideoCommand,
-            },
-            new MenuItem
-            {
                 Header = Se.Language.Video.SyncToAudioDotDotDot,
                 Command = vm.ShowSyncToAudioCommand,
             },
@@ -838,6 +833,16 @@ public static class InitMenu
                 {
                     Header = l.VideoOcr,
                     Command = vm.ShowVideoOcrCommand,
+                },
+                new MenuItem
+                {
+                    Header = "Esporta video / MKV (audio e sottotitoli)...",
+                    Command = vm.ShowVideoRemuxVideoCommand,
+                },
+                new MenuItem
+                {
+                    Header = "Export .ass...",
+                    Command = vm.ExportCurrentAssCommand,
                 },
                 new Separator(),
                 new MenuItem

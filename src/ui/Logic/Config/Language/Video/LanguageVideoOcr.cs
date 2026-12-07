@@ -9,6 +9,8 @@ public class LanguageVideoOcr
     public string BottomHalf { get; set; }
     public string FullFrame { get; set; }
     public string Engine { get; set; }
+    public string PaddleUseTextlineOrientation { get; set; }
+    public string PaddleUseTextlineOrientationHint { get; set; }
     public string Scan { get; set; }
     public string FramesPerSecond { get; set; }
     public string TimeRanges { get; set; }
@@ -47,6 +49,9 @@ public class LanguageVideoOcr
     public string TestOcrRunning { get; set; }
     public string TestOcrResultX { get; set; }
     public string TestOcrNoTextFound { get; set; }
+    public string SaveScanReport { get; set; }
+    public string SaveScanReportHint { get; set; }
+    public string ScanReportSavedX { get; set; }
     public string EngineSettings { get; set; }
     public string EngineBuiltIn { get; set; }
     public string EngineExternalServer { get; set; }
@@ -64,6 +69,8 @@ public class LanguageVideoOcr
         BottomHalf = "Bottom half";
         FullFrame = "Full frame";
         Engine = "OCR engine";
+        PaddleUseTextlineOrientation = "Recognize upside-down text (180°)";
+        PaddleUseTextlineOrientationHint = "Enable only for upside-down text. Leave off for normal subtitles: orientation classification can incorrectly rotate upright text and cause missing or misread lines.";
         Scan = "Scan";
         FramesPerSecond = "Frames per second";
         TimeRanges = "Time ranges";
@@ -102,6 +109,9 @@ public class LanguageVideoOcr
         TestOcrRunning = "Testing OCR on current frame...";
         TestOcrResultX = "Test result: {0}";
         TestOcrNoTextFound = "Test: no text found in the scan area";
+        SaveScanReport = "Save scan report...";
+        SaveScanReportHint = "Save settings and OCR results to help investigate missing or mistimed subtitles. Tests and scans up to 30 seconds also include sampled images (up to 32 MB).";
+        ScanReportSavedX = "Scan report saved: {0}";
         EngineSettings = "OCR engine settings";
         EngineBuiltIn = "Built into the operating system";
         EngineExternalServer = "External server (installed and managed outside Subtitle Edit)";

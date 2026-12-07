@@ -98,16 +98,25 @@ mask, and the inpainted result is available in the exported video.
 ## Settings
 
 - **Frames per second** — how many frames per second to sample (higher = more precise grouping, slower)
+- **Recognize upside-down text (180°)** — Paddle only; off by default for normally oriented
+  subtitles. Enable it when the video actually contains upside-down text. An incorrect
+  orientation decision can otherwise turn a visible subtitle into an empty or unrelated
+  OCR result. The single-frame test and full scan use the same setting.
 - **Text brightness minimum** — pixels darker than this are ignored when comparing frames, so the
   comparison follows the (bright) subtitle text instead of the moving video behind it; frames with
   no bright pixels are skipped entirely. With the Paddle engine, everything below this brightness is
   also blacked out in the image the engine reads, so darker scene text (shirt prints, credits) does
   not get mixed into the subtitles. Set to 0 to disable (e.g. for dark subtitle text).
 - **Merge lines with similarity (%)** — how similar the text of two consecutive OCR results must be to merge into one line
-- **Max gap between lines (ms)** — maximum time gap allowed when merging
+- **Max gap between lines (ms)** — maximum time gap allowed when merging The new default is **500 ms** (v0.2.7); existing saved defaults of 250 ms migrate once. Longer gaps may join repeated identical captions.
 - **Minimum duration (ms)** — lines shorter than this are dropped (removes OCR blips/false positives)
 - **Add ASSA position tag** — prepend an alignment tag (e.g. `{\an8}` for a top scan area) based on
   the scan area position, for Advanced Sub Station Alpha output
+- **Preserve PaddleOCR text position (ASS, Y offset -15 px)** — retain the detected locations
+  when saving as ASS. Adjacent boxes belonging to one physical text row are joined before
+  tracking; distant signs and text on separate rows remain independent. Small variations in
+  the detector's coordinates can share a stable observed position. Larger variations require
+  confirmation from the text pixels across the sampled frames; real movement is retained.
 - **Fix OCR errors** / **Dictionary** — see above
 
 ## Tips

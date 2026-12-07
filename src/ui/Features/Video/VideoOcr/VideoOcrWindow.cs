@@ -52,7 +52,8 @@ public class VideoOcrWindow : Window
             .WithBindEnabled(nameof(vm.IsOkEnabled));
         var buttonRemoveBurnedIn = UiUtil.MakeButton(Se.Language.Video.RemoveBurnedIn.RemoveBurnedInDotDotDot, vm.RemoveBurnedInCommand)
             .WithBindEnabled(nameof(vm.IsOkEnabled));
-        var buttonPanel = EditorChrome.MakeButtonBar(MakeStatusText(vm), UiUtil.MakeButtonCancel(vm.CancelCommand), buttonRemoveBurnedIn, buttonOk, buttonStart);
+        var buttonPanel = EditorChrome.MakeButtonBar(MakeStatusText(vm), UiUtil.MakeButtonCancel(vm.CancelCommand),
+            buttonRemoveBurnedIn, buttonOk, buttonStart);
 
         // Preview on the left, the settings column on the right (it scrolls on its own), the
         // result lines under both; the lines give up height first on a short screen.
@@ -315,6 +316,19 @@ public class VideoOcrWindow : Window
         // Paddle OCR settings
         var paddlePanel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4 };
         AddLabeledSetting(paddlePanel, Se.Language.General.Language, comboPaddleLanguage);
+        var paddleOrientation = new CheckBox
+        {
+            Content = Se.Language.Video.VideoOcr.PaddleUseTextlineOrientation,
+            [!CheckBox.IsCheckedProperty] = new Binding(nameof(vm.PaddleUseTextlineOrientation))
+            {
+                Source = vm,
+                Mode = BindingMode.TwoWay,
+            },
+        };
+        AutomationProperties.SetName(paddleOrientation, Se.Language.Video.VideoOcr.PaddleUseTextlineOrientation);
+        ToolTip.SetTip(paddleOrientation, Se.Language.Video.VideoOcr.PaddleUseTextlineOrientationHint);
+        paddleOrientation.WithBindEnabled(nameof(vm.IsRunning), InverseBooleanConverter.Instance);
+        paddlePanel.Children.Add(paddleOrientation);
         paddlePanel.Bind(StackPanel.IsVisibleProperty, new Binding(nameof(vm.IsPaddleEngine)) { Source = vm });
         engineRows.Children.Add(paddlePanel);
 
@@ -430,13 +444,14 @@ public class VideoOcrWindow : Window
             Se.Language.Video.VideoOcr.TextSimilarityPercentHint));
         postRows.Children.Add(MakeSettingRow(
             Se.Language.Video.VideoOcr.MaxGapMs,
-            NumberField(vm, nameof(vm.MaxGapMs), 0, 10_000, 250),
+            NumberField(vm, nameof(vm.MaxGapMs), 0, 10_000, SeVideoOcr.DefaultMaxGapMs),
             Se.Language.Video.VideoOcr.MaxGapHint));
         postRows.Children.Add(MakeSettingRow(
             Se.Language.Video.VideoOcr.MinDurationMs,
             NumberField(vm, nameof(vm.MinDurationMs), 0, 10_000, 250),
             Se.Language.Video.VideoOcr.MinDurationHint));
         postRows.Children.Add(EditorChrome.MakeSwitchRow(nameof(vm.AddAssaPositionTag), Se.Language.Video.VideoOcr.AddAssaPositionTag));
+        postRows.Children.Add(EditorChrome.MakeSwitchRow(nameof(vm.PreserveOcrTextPositions), "Preserve PaddleOCR text position (ASS, Y offset -15 px)"));
         postRows.Children.Add(EditorChrome.MakeSwitchRow(nameof(vm.DoFixOcrErrors), Se.Language.General.FixOcrErrors));
         var buttonDownloadDictionary = EditorChrome.CreateToolButton("fa-solid fa-ellipsis", Se.Language.Video.VideoOcr.DownloadDictionaryHint, vm.DownloadDictionaryCommand, 28)
             .WithBindEnabled(nameof(vm.DoFixOcrErrors));
@@ -784,7 +799,9 @@ public class VideoOcrWindow : Window
             }
         }, RoutingStrategies.Tunnel);
 
-        return EditorChrome.MakeListPane(Se.Language.General.Lines, tableView);
+        var reportButton = UiUtil.MakeButton(Se.Language.Video.VideoOcr.SaveScanReport, vm.SaveScanReportCommand);
+        ToolTip.SetTip(reportButton, Se.Language.Video.VideoOcr.SaveScanReportHint);
+        return EditorChrome.MakeListPane(Se.Language.General.Lines, tableView, reportButton);
     }
 
     /// <summary>

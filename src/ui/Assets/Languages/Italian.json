@@ -3291,6 +3291,8 @@
     },
     "videoOcr": {
       "title": "Sottotitolo OCR incorporato",
+      "paddleUseTextlineOrientation": "Riconosci testo capovolto (180°)",
+      "paddleUseTextlineOrientationHint": "Attiva solo per testo capovolto. Per i sottotitoli normali lascia disattivato: la classificazione può ruotare per errore il testo dritto e causare righe mancanti o lette male.",
       "scanArea": "Area scansione",
       "scanAreaInfo": "Per selezionare la posizione dei sottotitoli trascina il fotogramma video",
       "bottomThird": "Terzo inferiore",
